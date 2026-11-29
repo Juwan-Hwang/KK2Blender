@@ -569,9 +569,9 @@ class CharacterBake:
                 continue
             if socket.is_output:
                 continue
-            normal = float(socket.default_value)
-            values = np.where(off, 0.0, normal)
-            socket.default_value = float(values[0])
+            normal = socket.default_value
+            values = np.where(off, 0.0, float(normal))
+            socket.default_value = type(normal)(values[0])  # an int socket in KKBP's templates
             if not off.all():
                 owner = socket.id_data
                 anim.Curves(owner, f"{owner.name} values (KK2Blender)").curve(

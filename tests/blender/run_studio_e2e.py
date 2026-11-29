@@ -84,6 +84,8 @@ def main():
         renderers.setdefault(m["path"], {"name": m["name"], "owner": "body"})
         channels.append(("vis:" + m["path"], "bool", 0, np.ones((FRAMES, 1)), True))
     channels.append(("status", "status", 0, np.zeros((FRAMES, 12)), True))
+    # Clothes taken off on frames 2-3 (state 3): the game draws the whole body then (_alpha_a/b = 0).
+    channels.append(("clothes", "states", 0, np.array([[0] * 9, [3] * 9, [3] * 9, [0] * 9], dtype=float), False))
     # Unity Cloth on the shirt: every vertex at a known point that moves up each frame.
     outfit = json.loads((bundle / "outfits" / "00" / "outfit.json").read_text(encoding="utf-8"))
     cloth_id = next(m["id"] for m in outfit["meshes"] if (m.get("extensions") or {}).get("kk", {}).get("cloth"))
@@ -146,6 +148,18 @@ def main():
             got = np.array(cloth_obj.matrix_world @ v.co)
             assert np.allclose(got, want, atol=1e-4), (f, got, want)
         ev.to_mesh_clear()
+    # The body's outfit alpha mask is off while the clothes are off (Kondo Takuma, kk2b_20261129_001415).
+    from kk2blender import kkbp_link as kl
+    templates = sys.modules[kl.api().__name__.rpartition(".")[0] + ".templates"]
+    body = next(m for o in bpy.data.objects if o.type == "MESH" for m in o.data.materials
+                if m is not None and m.name.startswith("cf_m_body") and m.get("kkbp_outline") is None)
+    fv = templates.param(body, "force_visibility")
+    seen = []
+    for f in range(FRAMES):
+        sc.frame_set(1 + f)
+        seen.append(round(fv.default_value, 3))
+    print("body force visibility per frame", seen)
+    assert seen[1] == 0 and seen[2] == 0 and seen[0] != 0 and seen[3] == seen[0], seen
     print("PASS studio e2e")
 
 
