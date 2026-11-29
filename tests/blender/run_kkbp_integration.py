@@ -147,6 +147,10 @@ def make_export(tmp: Path):
         "characters": [{"id": "c00", "key": 1, "name": "Test Chara", "card": "cards/c00.png",
                         "tracks": "tracks/c00.k2t", "coordinate": 0}],
         "items": [], "map": None,
+        # Studio's globals (0.1.8 scene.json): half KKBP's line width, the line colour slider at 0.5 and
+        # an ambient shadow with its strength: they reach the KKBP materials that model them.
+        "effects": {"line_width": 0.16, "line_color": 0.5, "ambient_shadow": [0.4, 0.5, 0.6, 1],
+                    "ambient_shadow_strength": 0.7, "shadow": True},
         "kkbp": {"cards": "cards", "output": "meshes"},
         "bake": {"fps": 30, "frame_count": FRAMES, "tracks": {"scene": "tracks/scene.k2t", "time": "tracks/time.k2t"}},
     }
@@ -217,6 +221,32 @@ def main():
     assert not shirt[0].hide_render
     scene.frame_set(5)
     assert shirt[0].hide_render
+    # Studio's toon globals on the KKBP materials whose templates model them, and the outline width.
+    import sys as _sys
+    templates = _sys.modules[kkbp_link.api().__name__.rpartition(".")[0] + ".templates"]
+    seen = {}
+    for mat in {m for o in bpy.data.objects if o.type == "MESH" for m in o.data.materials if m}:
+        try:
+            params = templates.params(mat)
+        except Exception:
+            continue
+        for name in ("line_width", "line_color_alpha", "ambient", "ambient_strength"):
+            if name in params:
+                seen.setdefault(name, []).append(templates.param(mat, name).default_value)
+    print("toon globals on", {k: len(v) for k, v in seen.items()})
+    assert any("toon globals" in line for line in report.lines), report.lines
+    for v in seen.get("line_width", []):
+        assert abs(v - 0.16) < 1e-6, v
+    for v in seen.get("line_color_alpha", []):
+        assert abs(v - 0.5) < 1e-6, v
+    for v in seen.get("ambient_strength", []):
+        assert abs(v - 0.3) < 1e-6, v
+    for v in seen.get("ambient", []):
+        assert np.allclose(tuple(v)[:3], (0.4, 0.5, 0.6)), tuple(v)
+    for o in bpy.data.objects:
+        mod = o.modifiers.get("Outline Modifier") if o.type == "MESH" else None
+        if mod is not None:
+            assert abs(mod.thickness - 0.00025) < 1e-9, mod.thickness
     print("PASS kkbp integration")
 
 
