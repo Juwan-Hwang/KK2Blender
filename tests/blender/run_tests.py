@@ -464,6 +464,37 @@ def test_item_coverage_0_1_7():
     assert any("LUT 3" in line for line in report.warnings), report.warnings
 
 
+def test_map_option_visibility():
+    """A map option switched on during the clip (exporter 0.1.7 map:<n>:vis)."""
+    reset()
+    tmp = Path(tempfile.mkdtemp())
+    frames = 3
+    (tmp / "tracks").mkdir(parents=True)
+    (tmp / "map").mkdir()
+    write_glb_parts(tmp / "map" / "part_000.glb", [
+        {"extras": {"kk2b_renderer": 0, "kk2b_active": True}},
+        {"translation": (1, 0, 0), "extras": {"kk2b_renderer": 1, "kk2b_active": False}},
+    ], [{"name": "floor"}])
+    write_k2t(tmp / "tracks" / "scene.k2t", frames, [
+        ("map", "matrix_vis", 0, np.array([list(rows(np.eye(4))) + [1.0]] * frames), True),
+        ("map:0:vis", "bools", 0, np.array([[1, 0], [1, 1], [1, 1]], dtype=float), False),
+    ], {"lights": {}})
+    write_k2t(tmp / "tracks" / "time.k2t", frames, [("time", "seconds", 0, np.zeros((frames, 1)), False)])
+    scene = {"format": "kk2blender-scene", "version": 1, "complete": True, "characters": [], "items": [],
+             "map": {"no": 1, "name": "Pool", "sun": 0, "parts": [{"name": "mob", "file": "map/part_000.glb",
+                     "matrix": list(rows(np.eye(4))), "vis_track": "map:0:vis"}]},
+             "bake": {"fps": 30, "frame_count": frames,
+                      "tracks": {"scene": "tracks/scene.k2t", "time": "tracks/time.k2t"}}}
+    (tmp / "scene.json").write_text(json.dumps(scene))
+    build.import_scene(tmp, "soft", "preview", import_characters=False)
+    meshes = sorted((o for o in bpy.data.objects if o.type == "MESH"), key=lambda o: o.get("kk2b_renderer", -1))
+    seen = []
+    for f in range(1, frames + 1):
+        bpy.context.scene.frame_set(f)
+        seen.append(tuple(bool(o.hide_render) for o in meshes))
+    assert seen == [(False, True), (False, False), (False, False)], seen
+
+
 def test_old_export_without_coverage_tracks():
     """An export from before 0.1.7 (no per-renderer marks or material track) imports as before."""
     reset()

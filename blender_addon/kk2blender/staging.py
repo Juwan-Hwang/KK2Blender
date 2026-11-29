@@ -689,5 +689,22 @@ def build_map(folder, frame_start, collection, log):
                 for m in o.data.materials:
                     if m is not None and m.get("kk2b_lightmap"):
                         _lightmap_material(m)
+        vt = part.get("vis_track")
+        if tracks is not None and vt and vt in tracks:
+            # Map options / time of day switched during the clip (exporter 0.1.7): per renderer.
+            from . import item_state
+            vis = tracks.full(vt)
+            frames = _frames(len(vis), frame_start)
+            none = np.zeros(len(vis), dtype=bool)
+            for o in new:
+                if o.type != "MESH":
+                    continue
+                ph = item_state.part_hidden(none, vis, item_state.renderer_index(o), o.get("kk2b_active"))
+                if ph.all():
+                    o.hide_render = o.hide_viewport = True
+                elif ph.any():
+                    pc = anim.Curves(o, f"{o.name} (KK2Blender)")
+                    pc.curve("hide_render", 0, frames, ph.astype(float), group="Visibility", interpolation="CONSTANT")
+                    pc.curve("hide_viewport", 0, frames, ph.astype(float), group="Visibility", interpolation="CONSTANT")
     log(f"map '{info.get('name')}': {len(parts)} parts")
     return root
