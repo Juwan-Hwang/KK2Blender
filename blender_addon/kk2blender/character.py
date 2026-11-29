@@ -533,6 +533,54 @@ class CharacterBake:
         if unmatched:
             self.log(f"material values that changed but have no KKBP parameter: {', '.join(sorted(unmatched)[:10])}")
 
+    # --- body alpha mask ------------------------------------------------------------------
+
+    def apply_body_alpha_mask(self):
+        """The game cuts the skin away under the clothes with the outfit's alpha mask only while the top
+        is on (_alpha_a/_alpha_b, from the clothes state); with the clothes taken off it draws the whole
+        body. KKBP always applies the outfit's mask, which leaves a character whose clothes are off
+        see-through where they would be. Force visibility 0 shows the whole body: keyed on the frames
+        the game draws it whole (item_state.mask_off_frames)."""
+        from . import item_state, kkbp_link
+        import sys
+        if "clothes" not in self.tracks:
+            return
+        off = item_state.mask_off_frames(self.tracks.full("clothes"))
+        if not off.any():
+            return
+        try:
+            pkg = kkbp_link.api().__name__.rpartition(".")[0]
+        except kkbp_link.KkbpMissing:
+            return
+        templates = sys.modules.get(pkg + ".templates")
+        if templates is None:
+            return
+        body_ids = {m.id for m in self.bundle.materials if getattr(m, "role", None) == "body"}
+        frames = _frames(self.n, self.frame_start)
+        done = []
+        for mat in {m for o in self.ch.parts() if o.type == "MESH" for m in o.data.materials if m}:
+            if mat.get(ID) not in body_ids:
+                continue
+            try:
+                if "force_visibility" not in templates.params(mat):
+                    continue
+                socket = templates.param(mat, "force_visibility")
+            except Exception:
+                continue
+            if socket.is_output:
+                continue
+            normal = float(socket.default_value)
+            values = np.where(off, 0.0, normal)
+            socket.default_value = float(values[0])
+            if not off.all():
+                owner = socket.id_data
+                anim.Curves(owner, f"{owner.name} values (KK2Blender)").curve(
+                    socket.path_from_id() + ".default_value", 0, frames, values, group="Body alpha mask",
+                    interpolation="CONSTANT")
+            done.append(mat.name)
+        if done:
+            self.log(f"body shown whole while the clothes are off ({int(off.sum())} frames): {', '.join(done)}")
+
     # --- eyes --------------------------------------------------------------------------------
 
     def apply_eye_textures(self):
@@ -603,6 +651,10 @@ def apply(ch, bundle, tracks, frame_start, log, export_folder=None):
     bake.apply_face()
     bake.apply_visibility()
     bake.apply_outfit_schedule()
+    try:
+        bake.apply_body_alpha_mask()
+    except Exception as e:  # a look fix; never lose the character over it
+        log(f"body alpha mask not applied: {e}")
     if export_folder is not None:
         try:
             from . import cloth

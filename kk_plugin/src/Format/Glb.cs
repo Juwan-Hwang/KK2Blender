@@ -29,6 +29,8 @@ namespace KK2Blender.Format
             /// named in extras ("kk2b_item_alpha") so Blender scales its alpha by the item's per-frame alpha.
             /// </summary>
             public bool ItemAlpha;
+            /// <summary>More material extras (shader name, item colour and line settings), merged in.</summary>
+            public JsonObject Extras;
         }
 
         public sealed class Primitive
@@ -48,6 +50,8 @@ namespace KK2Blender.Format
             public float[] SourceIndex; // optional: each vertex's index in the game mesh (_KK_VERTEX)
             public float SkinOrdinal = -1; // with SourceIndex: which skinned renderer of the item (_KK_MESH)
             public List<Primitive> Primitives = new List<Primitive>();
+            /// <summary>Node extras (the glTF importer keeps them as the object's custom properties).</summary>
+            public JsonObject Extras;
         }
 
         private readonly List<byte[]> images = new List<byte[]>();
@@ -196,6 +200,10 @@ namespace KK2Blender.Format
                 {
                     node.Set("matrix", nodes[n].Value);
                 }
+                if (mesh.Extras != null && mesh.Extras.Count > 0)
+                {
+                    node.Set("extras", mesh.Extras);
+                }
                 nodeList.Add(node);
             }
 
@@ -237,6 +245,14 @@ namespace KK2Blender.Format
                 if (m.ItemAlpha)
                 {
                     extras = (extras ?? new JsonObject()).Set("kk2b_item_alpha", true);
+                }
+                if (m.Extras != null && m.Extras.Count > 0)
+                {
+                    extras = extras ?? new JsonObject();
+                    foreach (string key in m.Extras.Keys)
+                    {
+                        extras.Set(key, m.Extras[key]);
+                    }
                 }
                 if (extras != null)
                 {

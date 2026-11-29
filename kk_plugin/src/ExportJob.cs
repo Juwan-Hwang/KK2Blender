@@ -115,6 +115,9 @@ namespace KK2Blender
             }
             yield return null;
 
+            // The export's self-check (diagnostics.json/txt): characters, and the scene's section.
+            var diagnostics = new Format.Bundle.Diagnostics { Exporter = Plugin.Name + " " + Plugin.Version };
+
             // 1b. Props: each item's meshes and materials as a .glb.
             var propFiles = new Dictionary<int, string>();
             if (plugin.ExportProps.Value)
@@ -150,16 +153,18 @@ namespace KK2Blender
                 {
                     Plugin.Log.LogWarning("Prop: " + w);
                 }
+                diagnostics.Scene.AddRange(exporter.ItemNotes);
             }
 
             // 1c. The map, as the game shows it now.
             List<object> mapParts = null;
+            var mapGroups = new List<Transform>();
             if (plugin.ExportMap.Value)
             {
                 Status = "Writing the map";
                 yield return null;
                 var mapWarnings = new List<string>();
-                mapParts = MapExporter.Export(Folder, mapWarnings);
+                mapParts = MapExporter.Export(Folder, mapWarnings, mapGroups);
                 foreach (var w in mapWarnings)
                 {
                     Plugin.Log.LogWarning("Map: " + w);
@@ -190,6 +195,7 @@ namespace KK2Blender
             // 3. Bake.
             var charSamplers = characters.Select(c => new CharacterSampler(c)).ToList();
             var sceneSampler = new SceneSampler(objects);
+            sceneSampler.SetMapParts(mapGroups);
             var time = new TrackSet();
 
             int fps = plugin.Fps.Value;
@@ -288,6 +294,7 @@ namespace KK2Blender
             {
                 // Character meshes as KKBP Export Bundles, written here in Studio (Character/).
                 var meshExport = new Character.CharacterMeshExport(Folder, characters, charSamplers.Select(c => c.Paths).ToList(), s => Status = s);
+                meshExport.Diagnostics = diagnostics;
                 if (!plugin.ExportAllOutfits.Value)
                 {
                     meshExport.Outfits = charSamplers.Select(c => (ICollection<int>)c.UsedCoordinates).ToList();
@@ -300,6 +307,9 @@ namespace KK2Blender
                 // Fallback when no character could be captured: ask KKBP's maker exporter instead.
                 scene.Set("kkbp", failed != null && failed.Count == characters.Count ? RequestKkbp(cardsDir) : meshExport.Result);
             }
+            diagnostics.Scene.AddRange(SceneNotes(studio.sceneInfo));
+            scene.Set("warnings", diagnostics.Scene.Select(x => (object)x).ToList());
+            Character.CharacterMeshExport.WriteDiagnostics(Folder, diagnostics);
             scene.Set("complete", true);
             File.WriteAllText(Path.Combine(Folder, "scene.json"), JsonWriter.Write(scene));
 
@@ -482,6 +492,35 @@ namespace KK2Blender
             return list;
         }
 
+        /// <summary>Scene effects and installed plugins whose effect the export doesn't carry (SceneChecks).</summary>
+        private static List<string> SceneNotes(SceneInfo si)
+        {
+            var notes = new List<string>();
+            if (si != null)
+            {
+                notes.AddRange(Format.Bundle.SceneChecks.Effects(si.aceNo, si.aceBlend, si.enableSunShafts, si.enableShadow,
+                    new[] { si.ambientShadow.r, si.ambientShadow.g, si.ambientShadow.b }));
+            }
+            try
+            {
+                var ids = new List<string>();
+                foreach (var kv in BepInEx.Bootstrap.Chainloader.PluginInfos)
+                {
+                    ids.Add(kv.Key);
+                    if (kv.Value != null && kv.Value.Metadata != null)
+                    {
+                        ids.Add(kv.Value.Metadata.Name);
+                    }
+                }
+                notes.AddRange(Format.Bundle.SceneChecks.Plugins(ids));
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogWarning("Couldn't list the installed plugins: " + e.Message);
+            }
+            return notes;
+        }
+
         private static JsonObject DescribeEffects(SceneInfo si)
         {
             if (si == null)
@@ -501,6 +540,7 @@ namespace KK2Blender
                 .Set("line_width", si.lineWidthG)
                 .Set("line_color", si.lineColorG)
                 .Set("ramp", si.rampG)
+                .Set("ambient", Space.Color(RenderSettings.ambientLight))
                 .Set("chara_light", new JsonObject()
                     .Set("color", Space.Color(si.charaLight.color))
                     .Set("intensity", si.charaLight.intensity)

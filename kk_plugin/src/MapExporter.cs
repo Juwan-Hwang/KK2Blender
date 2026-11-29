@@ -17,6 +17,13 @@ namespace KK2Blender
     {
         public static List<object> Export(string folder, List<string> warnings)
         {
+            return Export(folder, warnings, null);
+        }
+
+        /// <summary>As above; <paramref name="exported"/> gets each written part's transform, in the order of
+        /// the parts (SceneSampler records their renderers' visibility per frame).</summary>
+        public static List<object> Export(string folder, List<string> warnings, List<Transform> exported)
+        {
             var parts = new List<object>();
             var map = Singleton<Map>.Instance;
             if (map == null || map.mapRoot == null)
@@ -57,6 +64,10 @@ namespace KK2Blender
                     continue;
                 }
                 string name = "part_" + i.ToString("000") + ".glb";
+                if (exported != null)
+                {
+                    exported.Add(groups[i]);
+                }
                 File.WriteAllBytes(Path.Combine(dir, name), glb);
                 // The part's file is in the map root's space only when the group is the root; otherwise
                 // it is in the child's space, placed by this matrix (relative to the map root).
@@ -64,7 +75,8 @@ namespace KK2Blender
                 parts.Add(new JsonObject()
                     .Set("name", groups[i].name)
                     .Set("file", "map/" + name)
-                    .Set("matrix", Space.Matrix(m)));
+                    .Set("matrix", Space.Matrix(m))
+                    .Set("vis_track", "map:" + (parts.Count) + ":vis"));
             }
             warnings.AddRange(exporter.Warnings);
             return parts;

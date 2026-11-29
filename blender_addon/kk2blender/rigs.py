@@ -8,8 +8,10 @@ import numpy as np
 
 RIG_SHAPE_BUNDLE = "studio/item_shape.unity3d"
 # A handle is a shape left at its own size or shrunk, the same on every axis. A shape the author
-# stretched or enlarged (a ball, a pillar) is a prop, even at the end of a rig's folder chain.
-HANDLE_MAX_SCALE = 1.0 + 1e-3
+# stretched or enlarged (a ball, a pillar) is a prop, even at the end of a rig's folder chain. A handle
+# hung below a character's bone inherits that bone's scale noise (1.003 seen in a real scene), so the
+# bound allows a couple of percent.
+HANDLE_MAX_SCALE = 1.02
 HANDLE_MAX_ANISOTROPY = 1.05
 
 

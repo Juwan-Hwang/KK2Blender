@@ -67,8 +67,15 @@ def import_scene(path, lighting_preset="soft", render_preset="final", import_cha
         staging.build_studio_cameras(folder, FRAME_START, stage, camera.data.lens)
     map_root = staging.build_map(folder, FRAME_START, stage, report.info)
     owners = ("studio_light", "camera", "map") if map_root is not None else ("studio_light", "camera")
-    studio_lights = staging.build_lights(folder.scene_tracks, FRAME_START, stage, which=owners, factor=light_factor)
-    staging.build_items(folder, FRAME_START, stage)
+    effects_info = folder.scene.get("effects") or {}
+    studio_lights = staging.build_lights(folder.scene_tracks, FRAME_START, stage, which=owners, factor=light_factor,
+                                         shadows=effects_info.get("shadow", True) is not False)
+    staging.build_items(folder, FRAME_START, stage, log=report.info)
+    from . import item_state
+    for w in item_state.scene_warnings(effects_info, folder.scene.get("map")):
+        report.warn(f"scene: {w}")
+    for w in (folder.scene.get("warnings") or []):
+        report.warn(f"exporter: {w}")
     if map_root is None and map_from_library:
         staging.link_map(folder, stage, report.info)
 
@@ -102,7 +109,7 @@ def import_scene(path, lighting_preset="soft", render_preset="final", import_cha
     screen = folder.scene.get("screen")
     if screen and screen[1]:
         aspect = screen[0] / screen[1]
-    lighting.apply(lighting_preset, camera, studio_lights)
+    lighting.apply(lighting_preset, camera, studio_lights, ambient=(folder.scene.get("effects") or {}).get("ambient"))
     render_settings.apply(render_preset, aspect)
     effects.apply(folder.scene.get("effects"), extra_bloom=lighting.PRESETS[lighting_preset].bloom)
     effects.apply_ambient_occlusion(folder.scene.get("effects"))

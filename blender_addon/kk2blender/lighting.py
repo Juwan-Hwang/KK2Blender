@@ -91,11 +91,20 @@ def remove_rig():
     bpy.data.objects.remove(rig)
 
 
-def apply(preset_id: str, camera: bpy.types.Object | None, studio_lights=()):
+def studio_world(preset_id: str, ambient) -> tuple:
+    """The world colour for a preset: Studio match takes the game's ambient light (scene.json
+    effects.ambient, exporter 0.1.7+) when the export has it."""
+    preset = PRESETS[preset_id]
+    if preset.keep_studio_lights and ambient and len(ambient) >= 3:
+        return tuple(float(c) for c in ambient[:3])
+    return preset.world
+
+
+def apply(preset_id: str, camera: bpy.types.Object | None, studio_lights=(), ambient=None):
     """Sets the world, replaces the light rig and shows or hides the Studio lights."""
     preset = PRESETS[preset_id]
     scene = bpy.context.scene
-    _world(preset.world, preset.world_strength)
+    _world(studio_world(preset_id, ambient), preset.world_strength)
     remove_rig()
     for obj in studio_lights:
         obj.hide_render = obj.hide_viewport = not preset.keep_studio_lights

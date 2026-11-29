@@ -104,6 +104,8 @@ namespace KK2Blender.Format.Bundle
 
         public readonly List<Character> Characters = new List<Character>();
         public string Exporter;
+        /// <summary>Scene-level notes: what the game draws that the export doesn't carry (SceneChecks).</summary>
+        public readonly List<string> Scene = new List<string>();
 
         public Character Begin(string name)
         {
@@ -150,6 +152,7 @@ namespace KK2Blender.Format.Bundle
                 .Set("format", "kk2blender-diagnostics")
                 .Set("version", 1)
                 .Set("exporter", Exporter ?? "")
+                .Set("scene", new List<object>(Scene.ConvertAll(x => (object)x)))
                 .Set("characters", chars);
         }
 
@@ -179,6 +182,14 @@ namespace KK2Blender.Format.Bundle
                 sb.Append(" (").Append(Exporter).Append(')');
             }
             sb.Append('\n');
+            if (Scene.Count > 0)
+            {
+                sb.Append("\nScene\n");
+                foreach (var line in Scene)
+                {
+                    sb.Append("  ").Append(line).Append('\n');
+                }
+            }
             if (Characters.Count == 0)
             {
                 sb.Append("No characters exported.\n");

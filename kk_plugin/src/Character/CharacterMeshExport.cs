@@ -33,6 +33,10 @@ namespace KK2Blender.Character
 
         public JsonObject Result { get; private set; }
 
+        /// <summary>The export's self-check to report into; when set, the caller writes it (with its scene
+        /// section) instead of this export.</summary>
+        public Diagnostics Diagnostics;
+
         public IEnumerable Run()
         {
             string meshes = Path.Combine(exportFolder, "meshes");
@@ -41,7 +45,8 @@ namespace KK2Blender.Character
             var relative = new List<object>();
             var failures = new List<object>();
             var stamp = DateTime.Now;
-            var diagnostics = new Diagnostics { Exporter = Plugin.Name + " " + Plugin.Version };
+            bool own = Diagnostics == null;
+            var diagnostics = Diagnostics ?? new Diagnostics { Exporter = Plugin.Name + " " + Plugin.Version };
             for (int i = 0; i < characters.Count; i++)
             {
                 var oci = characters[i];
@@ -113,7 +118,10 @@ namespace KK2Blender.Character
                 yield return null;
             }
 
-            WriteDiagnostics(exportFolder, diagnostics);
+            if (own)
+            {
+                WriteDiagnostics(exportFolder, diagnostics);
+            }
 
             string resultPath = Path.Combine(meshes, "result.json");
             File.WriteAllText(resultPath, JsonWriter.Write(new JsonObject()

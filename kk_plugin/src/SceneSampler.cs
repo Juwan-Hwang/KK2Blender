@@ -13,6 +13,12 @@ namespace KK2Blender
     /// <item>"item:&lt;key&gt;": a Studio item's world matrix, whether it shows, and its Alpha (Studio's
     /// slider or the Timeline's; it fades only the item's alpha renderers): 14 floats.</item>
     /// <item>"item:&lt;key&gt;:bone:&lt;path&gt;": bones of skinned or animated items, relative to the item.</item>
+    /// <item>"item:&lt;key&gt;:vis": one bool per renderer of the item (PropExporter.Renderers order):
+    /// renderer.enabled and its GameObject active, so parts an item option hides (or a plugin switches
+    /// off) follow the game.</item>
+    /// <item>"item:&lt;key&gt;:mat": the item's Studio material settings: color[0..7] RGBA, emission RGBA,
+    /// emission power, light cancel, line colour RGBA, line width: 43 floats.</item>
+    /// <item>"map:&lt;n&gt;:vis": per renderer of exported map part n, the same bools.</item>
     /// <item>"light:&lt;n&gt;": every Unity light: world matrix, RGB, intensity, range, spot angle,
     /// enabled, shadow strength: 20 floats.</item>
     /// <item>"folder:&lt;key&gt;": a Studio folder's world matrix and visibility.</item>
@@ -32,6 +38,22 @@ namespace KK2Blender
         private readonly Dictionary<Light, OCILight> studioLights = new Dictionary<Light, OCILight>();
         private readonly float[] matrix = new float[12];
         private readonly List<Transform> buffer = new List<Transform>();
+        private readonly Dictionary<OCIItem, Renderer[]> itemRenderers = new Dictionary<OCIItem, Renderer[]>();
+        private readonly List<Renderer[]> mapRenderers = new List<Renderer[]>();
+
+        /// <summary>The map parts MapExporter wrote, in its order (their renderers' visibility is sampled).</summary>
+        public void SetMapParts(IList<Transform> parts)
+        {
+            mapRenderers.Clear();
+            if (parts == null)
+            {
+                return;
+            }
+            foreach (var t in parts)
+            {
+                mapRenderers.Add(t != null ? PropExporter.Renderers(t) : new Renderer[0]);
+            }
+        }
 
         public SceneSampler(IEnumerable<ObjectCtrlInfo> objects)
         {
@@ -41,6 +63,7 @@ namespace KK2Blender
                 if (item != null && item.objectItem != null)
                 {
                     items.Add(item);
+                    itemRenderers[item] = PropExporter.Renderers(item.objectItem.transform);
                     if (NeedsBones(item))
                     {
                         itemBones[item] = new PathTable(item.objectItem.transform);
@@ -155,6 +178,15 @@ namespace KK2Blender
                 r[13] = item.itemInfo != null ? item.itemInfo.alpha : 1f;
                 string key = "item:" + item.objectInfo.dicKey;
                 tracks.Put(key, "matrix_vis_alpha", r);
+                Renderer[] rends;
+                if (itemRenderers.TryGetValue(item, out rends) && rends.Length > 0)
+                {
+                    tracks.Put(key + ":vis", "bools", Visibility(rends));
+                }
+                if (item.itemInfo != null)
+                {
+                    tracks.Put(key + ":mat", "item_material", ItemMaterial(item.itemInfo));
+                }
 
                 PathTable bones;
                 if (itemBones.TryGetValue(item, out bones))
@@ -174,6 +206,45 @@ namespace KK2Blender
                     SampleItemSkins(item, key);
                 }
             }
+        }
+
+        private static float[] Visibility(Renderer[] rends)
+        {
+            var v = new float[rends.Length];
+            for (int i = 0; i < rends.Length; i++)
+            {
+                v[i] = PropExporter.Shows(rends[i]) ? 1f : 0f;
+            }
+            return v;
+        }
+
+        public const int ItemMaterialWidth = 43;
+
+        /// <summary>What Studio (or the Timeline) set for the item's look this frame; ItemComponent.UpdateColor
+        /// puts these on its materials.</summary>
+        private static float[] ItemMaterial(OIItemInfo info)
+        {
+            var r = new float[ItemMaterialWidth];
+            for (int i = 0; i < 8; i++)
+            {
+                var c = info.color != null && i < info.color.Length ? info.color[i] : Color.white;
+                r[i * 4] = c.r;
+                r[i * 4 + 1] = c.g;
+                r[i * 4 + 2] = c.b;
+                r[i * 4 + 3] = c.a;
+            }
+            r[32] = info.emissionColor.r;
+            r[33] = info.emissionColor.g;
+            r[34] = info.emissionColor.b;
+            r[35] = info.emissionColor.a;
+            r[36] = info.emissionPower;
+            r[37] = info.lightCancel;
+            r[38] = info.lineColor.r;
+            r[39] = info.lineColor.g;
+            r[40] = info.lineColor.b;
+            r[41] = info.lineColor.a;
+            r[42] = info.lineWidth;
+            return r;
         }
 
         private Mesh skinBake;
@@ -302,6 +373,13 @@ namespace KK2Blender
             Space.Matrix(map.mapRoot.transform.localToWorldMatrix, r, 0);
             r[12] = map.mapRoot.activeInHierarchy ? 1f : 0f;
             tracks.Put("map", "matrix_vis", r);
+            for (int i = 0; i < mapRenderers.Count; i++)
+            {
+                if (mapRenderers[i].Length > 0)
+                {
+                    tracks.Put("map:" + i + ":vis", "bools", Visibility(mapRenderers[i]));
+                }
+            }
         }
 
         private static bool IsUnder(Transform t, Transform parent)
@@ -332,6 +410,7 @@ namespace KK2Blender
                 .Set("camera_layout", "matrix[12],fov_deg,near,far,orthographic,ortho_size")
                 .Set("camera_target_layout", "x,y,z,distance")
                 .Set("light_layout", "matrix[12],r,g,b,intensity,range,spot_angle,enabled,shadow_strength")
+                .Set("item_material_layout", "color[8]rgba,emission_rgba,emission_power,light_cancel,line_color_rgba,line_width")
                 .Set("lights", lightInfo);
         }
     }

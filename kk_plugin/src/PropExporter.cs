@@ -42,15 +42,62 @@ namespace KK2Blender
                     }
                 }
             }
+            normalRenderers.Clear();
+            if (item.itemComponent != null && item.itemComponent.rendNormal != null)
+            {
+                foreach (var r in item.itemComponent.rendNormal)
+                {
+                    if (r != null)
+                    {
+                        normalRenderers.Add(r);
+                    }
+                }
+            }
+            currentItem = item;
+            usesColor1 = item.itemComponent != null && item.itemComponent.info != null && item.itemComponent.info.Length > 0
+                ? item.itemComponent.info[0].useColor : true;
             try
             {
+                // Every renderer, shown or not: a part an option of the item hides now can show later.
+                // Each mesh node says which renderer it is (kk2b_renderer) and whether it shows now
+                // (kk2b_active); SceneSampler records "item:<key>:vis" per frame in the same order.
                 return Export(item.objectItem.transform, false, true);
             }
             finally
             {
                 alphaRenderers.Clear();
+                normalRenderers.Clear();
+                currentItem = null;
+                if (baker != null)
+                {
+                    baker.Dispose();
+                    baker = null;
+                }
             }
         }
+
+        private readonly HashSet<Renderer> normalRenderers = new HashSet<Renderer>();
+        private OCIItem currentItem;
+        private bool usesColor1 = true;
+        private Character.LightBaker baker;
+        private readonly Dictionary<Renderer, int> rendererIndex = new Dictionary<Renderer, int>();
+
+        /// <summary>The renderers below an item (or map part) in the order the per-renderer visibility track
+        /// and the glb's kk2b_renderer index use.</summary>
+        public static Renderer[] Renderers(Transform root)
+        {
+            return root.GetComponentsInChildren<Renderer>(true);
+        }
+
+        /// <summary>Whether the game draws this renderer now (its own switch and its GameObject's).</summary>
+        public static bool Shows(Renderer r)
+        {
+            return r != null && r.enabled && r.gameObject.activeInHierarchy;
+        }
+
+        /// <summary>Per-item notes for diagnostics (patterns that couldn't be baked).</summary>
+        public List<string> ItemNotes { get { return itemNotes; } }
+        private readonly List<string> itemNotes = new List<string>();
 
         private readonly HashSet<Renderer> alphaRenderers = new HashSet<Renderer>();
 
@@ -67,6 +114,12 @@ namespace KK2Blender
             withLightmaps = lightmaps;
             Matrix4x4 toRoot = root.worldToLocalMatrix;
             skinOrdinal = new Dictionary<Renderer, int>();
+            rendererIndex.Clear();
+            var all = Renderers(root);
+            for (int i = 0; i < all.Length; i++)
+            {
+                rendererIndex[all[i]] = i;
+            }
             var skins = root.GetComponentsInChildren<SkinnedMeshRenderer>(true);
             for (int i = 0; i < skins.Length; i++)
             {
@@ -299,6 +352,11 @@ namespace KK2Blender
             }
 
             var spec = new GlbBuilder.MeshSpec { Name = r.name };
+            int rindex;
+            if (rendererIndex.TryGetValue(r, out rindex))
+            {
+                spec.Extras = new JsonObject().Set("kk2b_renderer", rindex).Set("kk2b_active", Shows(r));
+            }
             int ordinal;
             if (remap == null && r is SkinnedMeshRenderer && skinOrdinal.TryGetValue(r, out ordinal))
             {
@@ -375,7 +433,7 @@ namespace KK2Blender
                     tris[i + 2] = b;
                 }
                 var mat = k < mats.Length ? mats[k] : null;
-                spec.Primitives.Add(new GlbBuilder.Primitive { Indices = tris, Material = Material(mat, lightmap, alphaRenderers.Contains(r)) });
+                spec.Primitives.Add(new GlbBuilder.Primitive { Indices = tris, Material = Material(mat, lightmap, alphaRenderers.Contains(r), r, onlySubMeshes != null ? onlySubMeshes[k] : k) });
             }
             glb.AddNode(spec, ColumnMajorGltf(place));
         }
@@ -416,26 +474,27 @@ namespace KK2Blender
             return image;
         }
 
-        private int Material(Material m)
-        {
-            return Material(m, -1, false);
-        }
-
-        private int Material(Material m, int lightmap, bool itemAlpha)
+        private int Material(Material m, int lightmap, bool itemAlpha, Renderer r, int submesh)
         {
             if (m == null)
             {
                 return -1;
             }
             int index;
-            // The same material with and without a lightmap are two glTF materials.
-            var cacheKey = lightmap >= 0 || itemAlpha ? null : m;
+            // The same material with and without a lightmap are two glTF materials; an item's materials
+            // carry extras that depend on their renderer.
+            var cacheKey = lightmap >= 0 || itemAlpha || currentItem != null ? null : m;
             if (cacheKey != null && materialOf.TryGetValue(cacheKey, out index))
             {
                 return index;
             }
             var spec = new GlbBuilder.MaterialSpec { Name = m.name, Lightmap = lightmap, ItemAlpha = itemAlpha };
             string shader = m.shader != null ? m.shader.name.ToLowerInvariant() : "";
+            spec.Extras = new JsonObject().Set("kk2b_shader", m.shader != null ? m.shader.name : "");
+            if (currentItem != null)
+            {
+                ItemExtras(spec.Extras, m, r);
+            }
             if (shader.Contains("alpha") || shader.Contains("transparent") || m.renderQueue >= 3000)
             {
                 spec.AlphaMode = "BLEND";
@@ -450,7 +509,14 @@ namespace KK2Blender
             Texture main = m.HasProperty("_MainTex") ? m.GetTexture("_MainTex") : null;
             Texture mask = m.HasProperty("_ColorMask") ? m.GetTexture("_ColorMask") : null;
             Color c1 = m.HasProperty("_Color") ? m.GetColor("_Color") : Color.white;
-            if (main != null)
+            int patterned = currentItem != null && r != null ? PatternImage(m, r, submesh, spec.AlphaMode == "BLEND") : -1;
+            if (patterned >= 0)
+            {
+                // The game's shader drew colours and patterns into the texture (unlit): no tint on top.
+                spec.Texture = patterned;
+                spec.Extras.Set("kk2b_pattern_baked", true);
+            }
+            else if (main != null)
             {
                 spec.Texture = Image(main, mask, m);
                 if (mask == null)
@@ -477,6 +543,107 @@ namespace KK2Blender
                 materialOf[cacheKey] = index;
             }
             return index;
+        }
+
+        /// <summary>
+        /// What Blender needs to follow an item's Studio settings on this material: whether it takes
+        /// colour 1 and the colour baked in (kk2b_color1, kk2b_tint), emission, light cancel and the line.
+        /// </summary>
+        private void ItemExtras(JsonObject x, Material m, Renderer r)
+        {
+            bool normal = r != null && normalRenderers.Contains(r);
+            if (normal && usesColor1 && m.HasProperty("_Color"))
+            {
+                var c = m.GetColor("_Color");
+                x.Set("kk2b_color1", true).Set("kk2b_tint", new[] { c.r, c.g, c.b, c.a });
+            }
+            if (m.HasProperty("_EmissionColor") || m.HasProperty("_EmissionPower"))
+            {
+                x.Set("kk2b_emission", true);
+            }
+            if (m.HasProperty("_LightCancel"))
+            {
+                x.Set("kk2b_light_cancel_prop", true).Set("kk2b_light_cancel", m.GetFloat("_LightCancel"));
+            }
+            if (normal && m.HasProperty("_LineWidthS"))
+            {
+                var lc = m.HasProperty("_LineColor") ? m.GetColor("_LineColor") : Color.black;
+                x.Set("kk2b_line", true).Set("kk2b_line_width", m.GetFloat("_LineWidthS")).Set("kk2b_line_color", new[] { lc.r, lc.g, lc.b, lc.a });
+            }
+        }
+
+        private static readonly string[] PatternMasks = { "_PatternMask1", "_PatternMask2", "_PatternMask3" };
+
+        /// <summary>Whether the item's patterns (or a panel's placed picture) change what the material draws.</summary>
+        private bool HasPattern(Material m)
+        {
+            foreach (var p in PatternMasks)
+            {
+                if (m.HasProperty(p) && m.GetTexture(p) != null)
+                {
+                    return true;
+                }
+            }
+            if (currentItem != null && currentItem.panelComponent != null && m.HasProperty("_Patternuv1"))
+            {
+                var uv = m.GetVector("_Patternuv1");
+                float rot = m.HasProperty("_patternrotator1") ? m.GetFloat("_patternrotator1") : 0f;
+                return uv != Vector4.zero || Mathf.Abs(rot) > 1e-4f;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// An item material with patterns (Studio's pattern masks, colours, UV, rotation and clamp, or a
+        /// panel's picture placement) drawn by the game's own shader into UV space, unlit (light cancel 1,
+        /// emission 0), as a PNG image of the glb; -1 when it has none or the bake fails (then the plain
+        /// tint is used and diagnostics say so).
+        /// </summary>
+        private int PatternImage(Material m, Renderer r, int submesh, bool blended)
+        {
+            if (!HasPattern(m))
+            {
+                return -1;
+            }
+            Material copy = null;
+            try
+            {
+                if (baker == null)
+                {
+                    baker = new Character.LightBaker();
+                }
+                copy = new Material(m);
+                if (copy.HasProperty("_LightCancel"))
+                {
+                    copy.SetFloat("_LightCancel", 1f);
+                }
+                if (copy.HasProperty("_EmissionPower"))
+                {
+                    copy.SetFloat("_EmissionPower", 0f);
+                }
+                Texture main = m.HasProperty("_MainTex") ? m.GetTexture("_MainTex") : null;
+                int w = main != null ? Mathf.Clamp(main.width, 64, 2048) : 512;
+                int h = main != null ? Mathf.Clamp(main.height, 64, 2048) : 512;
+                byte[] lit, dark;
+                baker.Bake(r, copy, submesh, null, w, h, blended, null, out lit, out dark);
+                if (lit == null)
+                {
+                    return -1;
+                }
+                return glb.AddImage(Character.LightBaker.Encode(lit, w, h));
+            }
+            catch (Exception e)
+            {
+                itemNotes.Add((currentItem != null ? currentItem.objectItem.name : r.name) + ": its pattern couldn't be baked with the game's shader (" + e.Message + "); the prop shows its plain colours");
+                return -1;
+            }
+            finally
+            {
+                if (copy != null)
+                {
+                    UnityEngine.Object.Destroy(copy);
+                }
+            }
         }
 
         /// <summary>
