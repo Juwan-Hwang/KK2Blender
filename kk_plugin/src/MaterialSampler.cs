@@ -17,14 +17,14 @@ namespace KK2Blender
         public static readonly string[] Colors =
         {
             "_Color", "_Color2", "_Color3", "_overcolor1", "_overcolor2", "_overcolor3", "_ShadowColor",
-            "_shadowcolor", "_SpecularColor", "_EmissionColor", "_LineColor", "_LineColorG", "_GlossColor",
+            "_shadowcolor", "_SpecularColor", "_EmissionColor", "_LineColor", "_LineColorG", "_GlossColor", "_Color4",
         };
 
         public static readonly string[] Floats =
         {
             "_alpha", "_Alpha", "_AngleSpeed", "_SizeSpeed", "_SpecularPower", "_SpecularPowerNail", "_rimpower",
             "_rimV", "_ShadowExtend", "_linetexon", "_tex1mask", "_nip", "_nipsize", "_DetailNormalMapScale",
-            "_EmissionPower", "_LineWidthS", "_isHighLight", "_exppower", "_rotation", "_Cutoff",
+            "_EmissionPower", "_LineWidthS", "_isHighLight", "_exppower", "_rotation", "_Cutoff", "_LightCancel",
         };
 
         public static readonly string[] Vectors = { "_TileAnimation", "_ColorMask", "_HighLight" };

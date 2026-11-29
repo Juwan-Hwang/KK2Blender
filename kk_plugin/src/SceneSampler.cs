@@ -40,6 +40,13 @@ namespace KK2Blender
         private readonly List<Transform> buffer = new List<Transform>();
         private readonly Dictionary<OCIItem, Renderer[]> itemRenderers = new Dictionary<OCIItem, Renderer[]>();
         private readonly List<Renderer[]> mapRenderers = new List<Renderer[]>();
+        private readonly MaterialSampler itemMaterials = new MaterialSampler();
+
+        /// <summary>The camera's look per frame ("effects"), set by ExportJob before the bake.</summary>
+        public EffectsCapture Effects { get; set; }
+
+        /// <summary>What plays per frame ("audio:&lt;n&gt;"), set by ExportJob before the bake.</summary>
+        public AudioCapture Audio { get; set; }
 
         /// <summary>The map parts MapExporter wrote, in its order (their renderers' visibility is sampled).</summary>
         public void SetMapParts(IList<Transform> parts)
@@ -105,8 +112,11 @@ namespace KK2Blender
             return item.objectItem.GetComponentInChildren<SkinnedMeshRenderer>(true) != null;
         }
 
+        private int CurrentFrame;
+
         public void Sample(int frame)
         {
+            CurrentFrame = frame;
             tracks.BeginFrame(frame);
             SampleCamera();
             SampleStudioCameras();
@@ -114,6 +124,14 @@ namespace KK2Blender
             SampleFolders();
             SampleLights();
             SampleMap();
+            if (Effects != null)
+            {
+                tracks.Put("effects", "effects", Effects.Sample());
+            }
+            if (Audio != null)
+            {
+                Audio.Sample(tracks);
+            }
         }
 
         private void SampleCamera()
@@ -182,6 +200,17 @@ namespace KK2Blender
                 if (itemRenderers.TryGetValue(item, out rends) && rends.Length > 0)
                 {
                     tracks.Put(key + ":vis", "bools", Visibility(rends));
+                    // Renderer Editor and item options can switch shadow casting: cast mode + 4 x receive.
+                    tracks.Put(key + ":shadow", "shadow_modes", ShadowModes(rends));
+                    // Every material value the game or Material Editor changes, per renderer and slot
+                    // ("mat:item:<key>:<renderer>:<slot>", layout in the header's "materials").
+                    for (int ri = 0; ri < rends.Length; ri++)
+                    {
+                        if (rends[ri] != null)
+                        {
+                            itemMaterials.Sample(tracks, CurrentFrame, rends[ri], key + ":" + ri);
+                        }
+                    }
                 }
                 if (item.itemInfo != null)
                 {
@@ -214,6 +243,18 @@ namespace KK2Blender
             for (int i = 0; i < rends.Length; i++)
             {
                 v[i] = PropExporter.Shows(rends[i]) ? 1f : 0f;
+            }
+            return v;
+        }
+
+        /// <summary>Per renderer: shadow casting mode (0 off, 1 on, 2 two-sided, 3 shadows only) + 4 when it
+        /// receives shadows.</summary>
+        public static float[] ShadowModes(Renderer[] rends)
+        {
+            var v = new float[rends.Length];
+            for (int i = 0; i < rends.Length; i++)
+            {
+                v[i] = rends[i] == null ? 1f : (float)(int)rends[i].shadowCastingMode + (rends[i].receiveShadows ? 4f : 0f);
             }
             return v;
         }
@@ -411,6 +452,10 @@ namespace KK2Blender
                 .Set("camera_target_layout", "x,y,z,distance")
                 .Set("light_layout", "matrix[12],r,g,b,intensity,range,spot_angle,enabled,shadow_strength")
                 .Set("item_material_layout", "color[8]rgba,emission_rgba,emission_power,light_cancel,line_color_rgba,line_width")
+                .Set("effects_layout", EffectsCapture.Layout)
+                .Set("audio_layout", AudioCapture.Layout)
+                .Set("audio", Audio != null ? Audio.Header() : new JsonObject())
+                .Set("materials", itemMaterials.Header())
                 .Set("lights", lightInfo);
         }
     }

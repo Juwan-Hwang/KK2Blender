@@ -196,6 +196,10 @@ namespace KK2Blender
             var charSamplers = characters.Select(c => new CharacterSampler(c)).ToList();
             var sceneSampler = new SceneSampler(objects);
             sceneSampler.SetMapParts(mapGroups);
+            var effects = new EffectsCapture(Folder);
+            var audio = new AudioCapture(Folder);
+            sceneSampler.Effects = effects;
+            sceneSampler.Audio = audio;
             var time = new TrackSet();
 
             int fps = plugin.Fps.Value;
@@ -307,6 +311,11 @@ namespace KK2Blender
                 // Fallback when no character could be captured: ask KKBP's maker exporter instead.
                 scene.Set("kkbp", failed != null && failed.Count == characters.Count ? RequestKkbp(cardsDir) : meshExport.Result);
             }
+            scene.Set("look", effects.Describe());
+            scene.Set("audio", audio.Describe());
+            diagnostics.Scene.AddRange(effects.Notes);
+            diagnostics.Scene.AddRange(audio.Notes);
+            diagnostics.Scene.AddRange(Format.Bundle.SceneChecks.Audio(audio.Describe()));
             diagnostics.Scene.AddRange(SceneNotes(studio.sceneInfo));
             scene.Set("warnings", diagnostics.Scene.Select(x => (object)x).ToList());
             Character.CharacterMeshExport.WriteDiagnostics(Folder, diagnostics);
@@ -498,8 +507,12 @@ namespace KK2Blender
             var notes = new List<string>();
             if (si != null)
             {
-                notes.AddRange(Format.Bundle.SceneChecks.Effects(si.aceNo, si.aceBlend, si.enableSunShafts, si.enableShadow,
-                    new[] { si.ambientShadow.r, si.ambientShadow.g, si.ambientShadow.b }));
+                var cam = Camera.main;
+                var ace = cam != null ? cam.GetComponent<AmplifyColorEffect>() : null;
+                bool tonemap = ace != null && ace.enabled && cam.allowHDR && ace.Tonemapper.ToString() != "Disabled";
+                bool mask = ace != null && ace.enabled && (ace.MaskTexture != null || ace.UseDepthMask);
+                notes.AddRange(Format.Bundle.SceneChecks.Effects(si.enableSunShafts, si.enableShadow, tonemap, mask,
+                    QualitySettings.activeColorSpace == ColorSpace.Linear));
             }
             try
             {
@@ -537,6 +550,8 @@ namespace KK2Blender
                 .Set("sun_shafts", new JsonObject().Set("enable", si.enableSunShafts).Set("color", Space.Color(si.sunColor)).Set("threshold", Space.Color(si.sunThresholdColor)))
                 .Set("shadow", si.enableShadow)
                 .Set("ambient_shadow", Space.Color(si.ambientShadow))
+                .Set("ambient_shadow_strength", si.ambientShadowG)
+                .Set("sun_caster", si.sunCaster)
                 .Set("line_width", si.lineWidthG)
                 .Set("line_color", si.lineColorG)
                 .Set("ramp", si.rampG)

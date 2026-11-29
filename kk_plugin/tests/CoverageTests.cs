@@ -85,13 +85,47 @@ namespace KK2Blender.Tests
         [Fact]
         public void SceneEffectsNotes()
         {
-            var none = SceneChecks.Effects(0, 0f, false, true, new[] { 0.5019608f, 0.5019608f, 0.5019608f });
+            // 0.1.8 exports the LUTs, ambient shadow and line width: only what stays approximate is noted.
+            var none = SceneChecks.Effects(3, 0.35f, false, true, new[] { 0.2f, 0.2f, 0.3f });
             Assert.Empty(none);
-            var all = SceneChecks.Effects(3, 0.35f, true, false, new[] { 0.2f, 0.2f, 0.3f });
-            Assert.Equal(4, all.Count);
-            Assert.Contains(all, w => w.Contains("LUT 3") && w.Contains("0.35"));
-            Assert.Contains(all, w => w.Contains("sun shafts"));
+            var all = SceneChecks.Effects(true, false, true, true, true);
+            Assert.Equal(5, all.Count);
+            Assert.Contains(all, w => w.Contains("sun shafts are approximated"));
             Assert.Contains(all, w => w.Contains("shadows are off"));
+            Assert.Contains(all, w => w.Contains("tonemapping"));
+            Assert.Contains(all, w => w.Contains("mask"));
+            Assert.Contains(all, w => w.Contains("linear colour space"));
+            Assert.DoesNotContain(all, w => w.Contains("not exported"));
+        }
+
+        [Fact]
+        public void WavIsSixteenBitPcm()
+        {
+            var wav = Wav.Encode(new[] { 0f, 1f, -1f, 0.5f, 2f, float.NaN }, 2, 22050);
+            Assert.Equal("RIFF", Encoding.ASCII.GetString(wav, 0, 4));
+            Assert.Equal("WAVE", Encoding.ASCII.GetString(wav, 8, 4));
+            Assert.Equal(44 + 12, wav.Length);
+            Assert.Equal(wav.Length - 8, BitConverter.ToInt32(wav, 4));
+            Assert.Equal(1, BitConverter.ToInt16(wav, 20));
+            Assert.Equal(2, BitConverter.ToInt16(wav, 22));
+            Assert.Equal(22050, BitConverter.ToInt32(wav, 24));
+            Assert.Equal(22050 * 4, BitConverter.ToInt32(wav, 28));
+            Assert.Equal(16, BitConverter.ToInt16(wav, 34));
+            Assert.Equal(12, BitConverter.ToInt32(wav, 40));
+            Assert.Equal(new short[] { 0, 32767, -32767, 16384, 32767, 0 },
+                Enumerable.Range(0, 6).Select(i => BitConverter.ToInt16(wav, 44 + i * 2)).ToArray());
+            Assert.Throws<ArgumentException>(() => Wav.Encode(new float[2], 0, 44100));
+        }
+
+        [Fact]
+        public void AudioNotes()
+        {
+            Assert.Empty(SceneChecks.Audio(null));
+            Assert.Empty(SceneChecks.Audio(new JsonObject().Set("sources", new JsonObject())));
+            var noMixer = new JsonObject().Set("sources", new JsonObject().Set("audio:0", new JsonObject().Set("name", "a").Set("mixer_group", null)));
+            Assert.Empty(SceneChecks.Audio(noMixer));
+            var mixer = new JsonObject().Set("sources", new JsonObject().Set("audio:0", new JsonObject().Set("name", "BGM").Set("mixer_group", "BGM")));
+            Assert.Single(SceneChecks.Audio(mixer));
         }
 
         [Fact]
@@ -101,7 +135,8 @@ namespace KK2Blender.Tests
             Assert.Equal(3, notes.Count);
             Assert.Contains(notes, n => n.StartsWith("Material Editor"));
             Assert.Contains(notes, n => n.StartsWith("Renderer Editor"));
-            Assert.Contains(notes, n => n.StartsWith("TwoLut"));
+            Assert.Contains(notes, n => n.StartsWith("TwoLut") && n.Contains("exported"));
+            Assert.Contains(notes, n => n.StartsWith("Renderer Editor") && n.Contains("shadow casting are captured"));
             Assert.Empty(SceneChecks.Plugins(new string[0]));
         }
 

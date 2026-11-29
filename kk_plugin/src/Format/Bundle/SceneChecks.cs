@@ -11,32 +11,57 @@ namespace KK2Blender.Format.Bundle
     /// </summary>
     public static class SceneChecks
     {
-        /// <summary>Studio's scene effects the Blender add-on doesn't reproduce.</summary>
+        /// <summary>Studio's scene effects the Blender add-on doesn't reproduce exactly (exporter 0.1.8: the
+        /// colour LUTs, ambient shadow, line width and sun shafts are exported and mirrored).</summary>
         public static List<string> Effects(int aceNo, float aceBlend, bool sunShafts, bool shadow, float[] ambientShadow)
         {
+            return Effects(sunShafts, shadow, false, false, false);
+        }
+
+        /// <summary>As above, from what the camera's components are set to: Amplify Color's tonemapping (only
+        /// with an HDR camera) and its masks, which the add-on's LUT grading leaves out.</summary>
+        public static List<string> Effects(bool sunShafts, bool shadow, bool aceTonemapping, bool aceMask, bool linearColorSpace)
+        {
             var w = new List<string>();
-            if (aceNo > 0 && aceBlend > 0f)
-            {
-                w.Add("colour grading (Amplify Color LUT " + aceNo.ToString(CultureInfo.InvariantCulture) + ", blend " +
-                      aceBlend.ToString("0.00", CultureInfo.InvariantCulture) + ") is not exported");
-            }
             if (sunShafts)
             {
-                w.Add("sun shafts are not exported");
+                w.Add("sun shafts are approximated with Blender's Sun Beams glare (position, colour and strength per frame)");
             }
             if (!shadow)
             {
                 w.Add("Studio's shadows are off; the Blender lights are set not to cast shadows");
             }
-            if (ambientShadow != null && ambientShadow.Length >= 3)
+            if (aceTonemapping)
             {
-                for (int i = 0; i < 3; i++)
+                w.Add("Amplify Color's tonemapping (HDR camera) is not reproduced; its LUT grading is");
+            }
+            if (aceMask)
+            {
+                w.Add("Amplify Color's mask (texture or depth) is not reproduced; the LUT grades the whole picture");
+            }
+            if (linearColorSpace)
+            {
+                w.Add("the game renders in linear colour space; the LUT grading assumes gamma space");
+            }
+            return w;
+        }
+
+        /// <summary>Notes on the scene's sound (AudioCapture's description: "sources" with their mixer groups).</summary>
+        public static List<string> Audio(JsonObject audio)
+        {
+            var w = new List<string>();
+            var sources = audio != null && audio.Contains("sources") ? audio["sources"] as System.Collections.IDictionary : null;
+            if (sources == null || sources.Count == 0)
+            {
+                return w;
+            }
+            foreach (System.Collections.DictionaryEntry kv in sources)
+            {
+                var src = kv.Value as System.Collections.IDictionary;
+                if (src != null && src.Contains("mixer_group") && src["mixer_group"] != null)
                 {
-                    if (Math.Abs(ambientShadow[i] - 0.5019608f) > 0.02f)
-                    {
-                        w.Add("the ambient shadow colour tints KK's toon shadows; Blender keeps its own shadow tint");
-                        break;
-                    }
+                    w.Add("the game's sound volume settings (its audio mixer groups) aren't applied; each sound plays at its own source's volume");
+                    break;
                 }
             }
             return w;
@@ -47,19 +72,19 @@ namespace KK2Blender.Format.Bundle
         public static readonly KeyValuePair<string, string>[] KnownPlugins =
         {
             new KeyValuePair<string, string>("materialeditor",
-                "Material Editor: changes to characters' materials are captured per frame; on Studio items the renderer on/off and the item's Studio colours, emission, light cancel and alpha are, while other material edits on items are baked into the prop as they were at export"),
+                "Material Editor: material values are captured per frame for characters and items (colour, emission, light cancel, shadow colour, outline, texture offset and scale follow on items); texture swaps during the clip and properties the props' simple materials have no input for are baked as they were at export"),
             new KeyValuePair<string, string>("renderereditor",
-                "Renderer Editor: renderer on/off is captured per frame for characters and items; shadow casting and receiving changes are not exported"),
+                "Renderer Editor: renderer on/off and shadow casting are captured per frame for characters and items; turning shadow receiving off has no Blender equivalent and is not reproduced"),
             new KeyValuePair<string, string>("kkpe",
                 "KKPE: captured, since the bake reads the final bone matrices at the end of each frame"),
             new KeyValuePair<string, string>("nodesconstraints",
                 "NodesConstraints: captured, since the bake reads the final transforms at the end of each frame"),
             new KeyValuePair<string, string>("studioscenesettings",
-                "Studio Scene Settings: the camera's clip planes are captured; its skybox, fog and other settings are not exported"),
+                "Studio Scene Settings: the camera's clip planes are captured; Map Masking (a camera layer trick) is not reproduced"),
             new KeyValuePair<string, string>("postprocessingeffect",
-                "PostProcessingEffect: its post effects (bloom, colour grading, AO) are not exported; Studio's own effects are mirrored"),
+                "PostProcessingEffect: its volumes are exported as they were at export; bloom, vignette, depth of field, colour grading (exposure, contrast, saturation, filter, LUT), ambient occlusion, motion blur and chromatic aberration are mirrored, the rest is warned by the add-on"),
             new KeyValuePair<string, string>("twolut",
-                "TwoLut: its colour LUTs are not exported"),
+                "TwoLut: its second LUT (Amplify Color's blend LUT) is exported with the first and mixed as in the game"),
         };
 
         public static string Normalize(string s)

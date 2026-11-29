@@ -10,8 +10,8 @@ namespace KK2Blender
     /// <summary>
     /// Writes the loaded Studio map from the running game: one .glb per top-level part of the map,
     /// in the map root's space, with its baked lightmaps (Unity RGBM) on a second UV set. The map's
-    /// own lights are in the bake (scene tracks, owner "map"). Only what is shown is written, which
-    /// follows the map's option toggle and time of day as they are at export.
+    /// own lights are in the bake (scene tracks, owner "map"). Hidden objects are written too (marked
+    /// kk2b_active false), since the map's option toggle and time of day can show them during the clip.
     /// </summary>
     internal static class MapExporter
     {
@@ -36,12 +36,11 @@ namespace KK2Blender
             var exporter = new PropExporter();
             // The map root's own renderers, then each child as its own file, so a big map isn't one huge file.
             var groups = new List<Transform>();
+            // Every child, shown or not: the time of day and the map option switch objects on and off
+            // during a clip ("map:<n>:vis" follows each renderer per frame; kk2b_active says how it was).
             foreach (Transform child in root)
             {
-                if (child.gameObject.activeInHierarchy)
-                {
-                    groups.Add(child);
-                }
+                groups.Add(child);
             }
             if (groups.Count == 0)
             {
@@ -52,7 +51,7 @@ namespace KK2Blender
                 byte[] glb;
                 try
                 {
-                    glb = exporter.Export(groups[i], true, false);
+                    glb = exporter.Export(groups[i], true, true);
                 }
                 catch (Exception e)
                 {

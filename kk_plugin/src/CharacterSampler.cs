@@ -40,6 +40,7 @@ namespace KK2Blender
         private readonly Dictionary<Transform, Channel> boneChannels = new Dictionary<Transform, Channel>();
         private readonly Dictionary<Renderer, Channel> visChannels = new Dictionary<Renderer, Channel>();
         private readonly Dictionary<Renderer, string> rendererPaths = new Dictionary<Renderer, string>();
+        private readonly Dictionary<Renderer, Channel> shadowChannels = new Dictionary<Renderer, Channel>();
         private readonly MaterialSampler materials = new MaterialSampler();
         private readonly List<Cloth> clothBuffer = new List<Cloth>();
 
@@ -109,6 +110,14 @@ namespace KK2Blender
                     visChannels[r] = vis;
                 }
                 vis.Put(frame, r.enabled && r.gameObject.activeInHierarchy ? 1f : 0f);
+                Channel shadow;
+                if (!shadowChannels.TryGetValue(r, out shadow))
+                {
+                    // Shadow casting (Renderer Editor): cast mode (0 off, 1 on, 2 two-sided, 3 shadows only) + 4 x receive.
+                    shadow = tracks.Get("shadow:" + paths.Name(r.transform), "shadow_mode", 1);
+                    shadowChannels[r] = shadow;
+                }
+                shadow.Put(frame, (float)(int)r.shadowCastingMode + (r.receiveShadows ? 4f : 0f));
                 string path;
                 if (!rendererPaths.TryGetValue(r, out path))
                 {
