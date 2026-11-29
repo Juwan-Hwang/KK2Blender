@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 import bpy
 
-from . import character, effects, kkbp_link, lighting, render_settings, scenefile, staging
+from . import audio, character, effects, kkbp_link, lighting, look, render_settings, scenefile, staging
 
 FRAME_START = 1
 
@@ -70,9 +70,11 @@ def import_scene(path, lighting_preset="soft", render_preset="final", import_cha
     effects_info = folder.scene.get("effects") or {}
     studio_lights = staging.build_lights(folder.scene_tracks, FRAME_START, stage, which=owners, factor=light_factor,
                                          shadows=effects_info.get("shadow", True) is not False)
-    staging.build_items(folder, FRAME_START, stage, log=report.info)
+    look_channels = look.channels(folder.scene_tracks)
+    toon_globals = look.toon_globals(look_channels, effects_info)
+    staging.build_items(folder, FRAME_START, stage, log=report.info, toon_globals=toon_globals)
     from . import item_state
-    for w in item_state.scene_warnings(effects_info, folder.scene.get("map")):
+    for w in item_state.scene_warnings(effects_info, folder.scene.get("map"), has_look=look_channels is not None):
         report.warn(f"scene: {w}")
     for w in (folder.scene.get("warnings") or []):
         report.warn(f"exporter: {w}")
@@ -98,7 +100,8 @@ def import_scene(path, lighting_preset="soft", render_preset="final", import_cha
                         report.warn(f"{ch_info['name']}: KKBP: {w}")
                     tracks = folder.character_tracks(ch_info)
                     character.apply(ch, ch.bundle(), tracks, FRAME_START,
-                                    lambda text, n=ch_info["name"]: report.info(f"{n}: {text}"), folder.path)
+                                    lambda text, n=ch_info["name"]: report.info(f"{n}: {text}"), folder.path,
+                                    toon_globals=toon_globals)
                     report.info(f"{ch_info['name']}: done in {time.time() - t0:.1f} s")
                 except Exception as e:  # one character failing shouldn't lose the rest of the scene
                     import traceback
@@ -110,9 +113,24 @@ def import_scene(path, lighting_preset="soft", render_preset="final", import_cha
     if screen and screen[1]:
         aspect = screen[0] / screen[1]
     lighting.apply(lighting_preset, camera, studio_lights, ambient=(folder.scene.get("effects") or {}).get("ambient"))
+    try:
+        lighting.apply_background(folder, lighting_preset, FRAME_START, report.info)
+    except Exception as e:  # the background is a look match; never lose the scene over it
+        report.warn(f"background not applied: {e}")
     render_settings.apply(render_preset, aspect)
-    effects.apply(folder.scene.get("effects"), extra_bloom=lighting.PRESETS[lighting_preset].bloom)
-    effects.apply_ambient_occlusion(folder.scene.get("effects"))
+    try:
+        effects.apply(folder.scene.get("effects"), extra_bloom=lighting.PRESETS[lighting_preset].bloom,
+                      folder=folder, frame_start=FRAME_START, log=lambda t: report.warn(f"scene: {t}"))
+    except Exception as e:
+        report.warn(f"scene effects not applied: {e}")
+    effects.apply_ambient_occlusion(folder.scene.get("effects"), folder)
+    effects.apply_camera_post(camera, folder)
+    try:
+        if audio.apply(folder, FRAME_START, report.info):
+            render_settings.audio_output()
+            report.info("sound: FFmpeg output set to MP4 with AAC audio (set Media Type to Video to render a film with it)")
+    except Exception as e:
+        report.warn(f"sound not added: {e}")
     scene.frame_set(FRAME_START)
     report.info(f"scene built in {time.time() - started:.1f} s: {folder.frame_count} frames at {folder.fps} fps")
     return report

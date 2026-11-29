@@ -581,6 +581,104 @@ class CharacterBake:
         if done:
             self.log(f"body shown whole while the clothes are off ({int(off.sum())} frames): {', '.join(done)}")
 
+    # --- the scene's toon globals and shadow casting -------------------------------------------
+
+    TOON_GLOBALS = ("ambient", "ambient_strength", "line_width", "line_color_alpha")
+
+    def apply_toon_globals(self, globals_: dict):
+        """Studio's global toon values (look.toon_globals: the ambient shadow colour and strength, the line
+        width and line colour) on every KKBP material whose template models them, keyed where they
+        change, and KKBP's outline thickness scaled by the line width."""
+        import sys
+        from . import kkbp_link, look
+        if not globals_:
+            return
+        try:
+            pkg = kkbp_link.api().__name__.rpartition(".")[0]
+        except kkbp_link.KkbpMissing:
+            return
+        templates = sys.modules.get(pkg + ".templates")
+        if templates is None:
+            return
+        frames = _frames(self.n, self.frame_start)
+        done = 0
+        for mat in {m for o in self.ch.parts() if o.type == "MESH" for m in o.data.materials if m}:
+            try:
+                params = set(templates.params(mat))
+            except Exception:
+                continue
+            hit = False
+            for name in self.TOON_GLOBALS:
+                if name not in globals_ or name not in params:
+                    continue
+                try:
+                    socket = templates.param(mat, name)
+                except Exception:
+                    continue
+                values = np.asarray(globals_[name], dtype=np.float64)
+                if values.ndim == 2 and not hasattr(socket.default_value, "__len__"):
+                    continue
+                path = socket.path_from_id() + ".default_value"
+                owner = socket.id_data
+                if values.ndim == 2:
+                    socket.default_value = (*[float(v) for v in values[0, :3]], 1.0)
+                    if len(values) == self.n and look.changes(values):
+                        c = anim.Curves(owner, f"{owner.name} values (KK2Blender)")
+                        for i in range(3):
+                            c.curve(path, i, frames, values[:, i], group="Studio globals")
+                else:
+                    socket.default_value = float(values[0])
+                    if len(values) == self.n and look.changes(values):
+                        anim.Curves(owner, f"{owner.name} values (KK2Blender)").curve(path, 0, frames, values, group="Studio globals")
+                hit = True
+            done += hit
+        outlines = 0
+        if "line_width" in globals_:
+            thick = look.outline_thickness(globals_["line_width"])
+            for obj in self.ch.parts():
+                mod = obj.modifiers.get("Outline Modifier") if obj.type == "MESH" else None
+                if mod is None or mod.type != "SOLIDIFY":
+                    continue
+                mod.thickness = float(thick[0])
+                if len(thick) == self.n and look.changes(thick, 1e-8):
+                    anim.Curves(obj, f"{obj.name} visibility (KK2Blender)").curve(
+                        'modifiers["Outline Modifier"].thickness', 0, frames, thick, group="Outline", eps=1e-8)
+                outlines += 1
+        self.log(f"Studio's toon globals on {done} materials, outline width on {outlines} parts")
+
+    def apply_shadow_modes(self):
+        """Renderer Editor's shadow casting per frame ("shadow:<path>"): an object casts while any of its
+        renderers does; a renderer set to shadows only is hidden from the camera but still casts."""
+        from . import look
+        names = [n for n in self.tracks.names("shadow:")]
+        if not names:
+            return
+        frames = _frames(self.n, self.frame_start)
+        keyed = 0
+        for obj in self.ch.parts():
+            if obj.type != "MESH":
+                continue
+            paths = [p for p in self.renderer_paths_of(obj) if "shadow:" + p in self.tracks]
+            if not paths:
+                continue
+            casts = np.zeros(self.n, dtype=bool)
+            only = np.ones(self.n, dtype=bool)
+            for p in paths:
+                c, o = look.shadow_modes(self.tracks.full("shadow:" + p)[:, 0])
+                casts |= c
+                only &= o
+            if casts.all() and not only.any():
+                continue
+            curves = anim.Curves(obj, f"{obj.name} visibility (KK2Blender)")
+            obj.visible_shadow = bool(casts[0])
+            curves.curve("visible_shadow", 0, frames, casts.astype(float), group="Shadows", interpolation="CONSTANT")
+            if only.any():
+                obj.visible_camera = not bool(only[0])
+                curves.curve("visible_camera", 0, frames, (~only).astype(float), group="Shadows", interpolation="CONSTANT")
+            keyed += 1
+        if keyed:
+            self.log(f"shadow casting keyed on {keyed} objects")
+
     # --- eyes --------------------------------------------------------------------------------
 
     def apply_eye_textures(self):
@@ -630,7 +728,7 @@ class CharacterBake:
                 break
 
 
-def apply(ch, bundle, tracks, frame_start, log, export_folder=None):
+def apply(ch, bundle, tracks, frame_start, log, export_folder=None, toon_globals=None):
     bake = CharacterBake(ch, bundle, tracks, frame_start, log)
     arm = ch.armature
     if arm is not None:
@@ -665,6 +763,14 @@ def apply(ch, bundle, tracks, frame_start, log, export_folder=None):
         bake.apply_material_values()
     except Exception as e:
         log(f"material values not applied: {e}")
+    try:
+        bake.apply_toon_globals(toon_globals or {})
+    except Exception as e:  # a look match; never lose the character over it
+        log(f"Studio's toon globals not applied: {e}")
+    try:
+        bake.apply_shadow_modes()
+    except Exception as e:
+        log(f"shadow casting not applied: {e}")
     try:
         bake.apply_eye_textures()
     except Exception as e:  # eye looks are a nicety; never fail the import over them

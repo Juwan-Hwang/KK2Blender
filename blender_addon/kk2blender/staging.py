@@ -139,7 +139,7 @@ def build_lights(tracks, frame_start, collection, which=("studio_light", "camera
 from .rigs import RIG_SHAPE_BUNDLE, rig_markers  # noqa: E402,F401  (kept here for callers)
 
 
-def build_items(folder, frame_start, collection, hide_rig_markers=True, log=print):
+def build_items(folder, frame_start, collection, hide_rig_markers=True, log=print, toon_globals=None):
     """Props: an empty per item keyed with its baked transform and visibility (named after the item and
     carrying its game asset), with the item's glb meshes under it. Each mesh follows its own renderer's
     visibility, and the item's Studio colours, emission, light cancel and line (item_state.py)."""
@@ -147,7 +147,9 @@ def build_items(folder, frame_start, collection, hide_rig_markers=True, log=prin
     tracks = folder.scene_tracks
     made = []
     markers = rig_markers(folder) if hide_rig_markers else set()
-    effects = folder.scene.get("effects") or {}
+    effects = dict(folder.scene.get("effects") or {})
+    if toon_globals and "line_width" in toon_globals and len(toon_globals["line_width"]) > 1:
+        effects["line_width"] = np.asarray(toon_globals["line_width"])  # per frame (exporter 0.1.8)
     effect_items = []
     for item in folder.scene.get("items", []):
         name = item.get("track")
@@ -177,8 +179,10 @@ def build_items(folder, frame_start, collection, hide_rig_markers=True, log=prin
                 alpha_hide = _apply_item_alpha(folder, item, data, parts, frame_start)
             except Exception as e:  # never lose the scene over the item's alpha
                 log(f"{item.get('name')}: item alpha not applied: {e}")
+            state_for = _material_states(tracks, item, parts, mat_state, len(data), log)
             try:
-                _apply_item_colors(parts, mat_state, frame_start)
+                _apply_item_colors(parts, state_for, frame_start)
+                _apply_texture_transform(parts, state_for, frame_start)
             except Exception as e:
                 log(f"{item.get('name')}: item colours not applied: {e}")
             for part in parts:
@@ -186,10 +190,11 @@ def build_items(folder, frame_start, collection, hide_rig_markers=True, log=prin
                     for m in part.data.materials:
                         toon.apply(m)
             try:
-                _apply_light_cancel(parts, mat_state, frame_start)
-                _apply_item_outline(parts, mat_state, effects, frame_start)
+                _apply_light_cancel(parts, state_for, frame_start)
+                _apply_shadow_tint(parts, state_for, toon_globals, frame_start)
+                _apply_item_outline(parts, state_for, effects, frame_start)
             except Exception as e:
-                log(f"{item.get('name')}: light cancel / outline not applied: {e}")
+                log(f"{item.get('name')}: light cancel / shadow tint / outline not applied: {e}")
             try:
                 _apply_item_skins(folder, item, name, parts, frame_start)
             except Exception as e:  # an animated prop's motion is a nicety; never lose the scene over it
@@ -221,6 +226,8 @@ def build_items(folder, frame_start, collection, hide_rig_markers=True, log=prin
         # Hiding the empty doesn't hide its children: each mesh is keyed with the item's frames and its
         # own renderer's (an option-hidden part of the item, a renderer a plugin switched off).
         vis = tracks.full(f"{name}:vis") if f"{name}:vis" in tracks else None
+        if f"{name}:shadow" in tracks:
+            _apply_part_shadows(parts, tracks.full(f"{name}:shadow"), frames)
         for part in parts:
             ph = item_state.part_hidden(hidden, vis, item_state.renderer_index(part), part.get("kk2b_active"))
             if not ph.any():
@@ -254,27 +261,56 @@ def _feeding(links, socket):
     return next((x for x in links if x.to_socket == socket), None)
 
 
-def _apply_item_colors(parts, mat_state, frame_start):
+def _material_states(tracks, item, parts, mat_state, n, log):
+    """state_for(material) -> the item's look as that material saw it per frame (item_state.override_state):
+    its own recorded values (exporter 0.1.8: Studio's settings and Material Editor's edits) where the
+    bake has them, else the item's Studio settings."""
+    from . import item_alpha, item_state
+    header = tracks.header.get("materials", {}) if tracks is not None else {}
+    renderer_of = {}
+    for part in parts:
+        if part.type == "MESH":
+            ri = item_state.renderer_index(part)
+            for m in part.data.materials:
+                if m is not None:
+                    renderer_of.setdefault(m.name, ri)
+    cache = {}
+    swapped = set()
+
+    def state_for(mat):
+        if mat.name in cache:
+            return cache[mat.name]
+        ch = item_state.item_material_channel(header, item.get("key"), renderer_of.get(mat.name), item_alpha.base_name(mat.name))
+        st = mat_state
+        if ch is not None and ch in tracks:
+            values = item_state.material_values(header[ch], tracks.full(ch))
+            st = item_state.override_state(mat_state, values, n)
+            swapped.update(item_state.texture_swapped({k: v for k, v in values.items() if k in header[ch].get("textures", [])}))
+            if swapped:
+                log(f"{item.get('name')}: textures changed during the clip ({', '.join(sorted(swapped))}); the prop keeps the one at export")
+        cache[mat.name] = st
+        return st
+    return state_for
+
+
+def _apply_item_colors(parts, state_for, frame_start):
     """Studio's colour 1 and emission as they change during the clip. The glb's texture is tinted with
     the colours at export (material extras "kk2b_tint"); a multiply by now/then follows colour 1 where
     the material takes it ("kk2b_color1"); emission colour x power is keyed on the emission input."""
     from . import item_state
-    if mat_state is None:
-        return
-    n = len(mat_state["colors"])
-    frames = _frames(n, frame_start)
-    ratio_all = None
-    emission = item_state.emission_rgb(mat_state)
-    emission_moves = item_state.changes(emission)
     for mat in _mesh_materials(parts):
-        if not mat.use_nodes:
+        st = state_for(mat)
+        if st is None or not mat.use_nodes:
             continue
+        n = len(st["colors"])
+        frames = _frames(n, frame_start)
+        emission = item_state.emission_rgb(st)
         nodes, links = mat.node_tree.nodes, mat.node_tree.links
         bsdf = next((x for x in nodes if x.type == "BSDF_PRINCIPLED"), None)
         if bsdf is None:
             continue
         if mat.get("kk2b_color1"):
-            ratio = item_state.tint_ratio(mat_state["colors"][:, 0, :], list(mat.get("kk2b_tint") or []) or None)
+            ratio = item_state.tint_ratio(st["colors"][:, 0, :], list(mat.get("kk2b_tint") or []) or None)
             if ratio is not None and nodes.get("KK2Blender item colour") is None:
                 base = bsdf.inputs["Base Color"]
                 mix = nodes.new("ShaderNodeMix")
@@ -292,8 +328,7 @@ def _apply_item_colors(parts, mat_state, frame_start):
                 c = anim.Curves(mat.node_tree, f"{mat.name} colours (KK2Blender)")
                 for i in range(3):
                     c.curve(f'nodes["{mix.name}"].inputs[7].default_value', i, frames, ratio[:, i], group="Item colours")
-                ratio_all = ratio
-        if mat.get("kk2b_emission") and emission_moves and nodes.get("KK2Blender item emission") is None:
+        if mat.get("kk2b_emission") and item_state.changes(emission) and nodes.get("KK2Blender item emission") is None:
             target = bsdf.inputs.get("Emission Color") or bsdf.inputs.get("Emission")
             if target is None:
                 continue
@@ -307,23 +342,71 @@ def _apply_item_colors(parts, mat_state, frame_start):
             c = anim.Curves(mat.node_tree, f"{mat.name} colours (KK2Blender)")
             for i in range(3):
                 c.curve(f'nodes["{rgb.name}"].outputs[0].default_value', i, frames, emission[:, i], group="Item emission")
-    return ratio_all
+
+
+def _apply_texture_transform(parts, state_for, frame_start):
+    """The main texture's offset and scale as Material Editor or a plugin moves them (Unity's
+    uv * scale + offset), on the image nodes' coordinates."""
+    from . import item_state
+    for mat in _mesh_materials(parts):
+        st = state_for(mat)
+        mt = st.get("main_tex") if st is not None else None
+        if mt is None or not mat.use_nodes or not item_state.changes(mt[:, 1:5]):
+            continue
+        nodes, links = mat.node_tree.nodes, mat.node_tree.links
+        frames = _frames(len(mt), frame_start)
+        for img in [x for x in nodes if x.type == "TEX_IMAGE"]:
+            mapping = nodes.new("ShaderNodeMapping")
+            mapping.label = "KK2Blender texture offset"
+            coord = nodes.new("ShaderNodeTexCoord")
+            old = _feeding(links, img.inputs["Vector"])
+            links.new(old.from_socket if old is not None else coord.outputs["UV"], mapping.inputs["Vector"])
+            links.new(mapping.outputs["Vector"], img.inputs["Vector"])
+            c = anim.Curves(mat.node_tree, f"{mat.name} colours (KK2Blender)")
+            # glTF flips V (v' = 1 - v): Unity's v*s + o becomes 1 - ((1 - v')*s + o) = v'*s + (1 - s - o).
+            loc_y = 1.0 - mt[:, 4] - mt[:, 2]
+            c.curve(f'nodes["{mapping.name}"].inputs["Location"].default_value', 0, frames, mt[:, 1], group="Texture offset")
+            c.curve(f'nodes["{mapping.name}"].inputs["Location"].default_value', 1, frames, loc_y, group="Texture offset")
+            c.curve(f'nodes["{mapping.name}"].inputs["Scale"].default_value', 0, frames, mt[:, 3], group="Texture offset")
+            c.curve(f'nodes["{mapping.name}"].inputs["Scale"].default_value', 1, frames, mt[:, 4], group="Texture offset")
+            break
+
+
+def _apply_part_shadows(parts, shadow_track, frames):
+    """Renderer Editor's shadow casting per renderer: Blender's object shadow visibility per frame; a
+    renderer set to shadows only is hidden from the camera but casts."""
+    from . import item_state, look
+    t = np.asarray(shadow_track, dtype=np.float64)
+    for part in parts:
+        ri = item_state.renderer_index(part)
+        if part.type != "MESH" or ri is None or t.ndim != 2 or ri >= t.shape[1]:
+            continue
+        casts, only = look.shadow_modes(t[:, ri])
+        if casts.all() and not only.any():
+            continue
+        part.visible_shadow = bool(casts[0])
+        c = anim.Curves(part, f"{part.name} (KK2Blender)")
+        c.curve("visible_shadow", 0, frames, casts.astype(float), group="Shadows", interpolation="CONSTANT")
+        if only.any():
+            part.visible_camera = not bool(only[0])
+            c.curve("visible_camera", 0, frames, (~only).astype(float), group="Shadows", interpolation="CONSTANT")
 
 
 TOON_SHADOW = 0.72
+# KK's maker light (KKBP's defaults), for exports that don't carry the scene's ambient shadow.
+DEFAULT_AMBIENT = (0.15, 0.15, 0.15)
+DEFAULT_AMBIENT_STRENGTH = 0.15
 
 
-def _apply_light_cancel(parts, mat_state, frame_start):
+def _apply_light_cancel(parts, state_for, frame_start):
     """Studio's Light Cancel: 1 draws the item's colour unlit. The toon group's shadow floor goes from
     its usual value to 1 (no shading) with it, keyed when the Timeline changes it."""
     from . import toon
-    lc = None
-    if mat_state is not None:
-        lc = np.clip(mat_state["light_cancel"], 0.0, 1.0)
     for mat in _mesh_materials(parts):
         if not mat.use_nodes or not mat.get("kk2b_light_cancel_prop"):
             continue
-        values = lc if lc is not None else np.array([float(mat.get("kk2b_light_cancel", 0.0))])
+        st = state_for(mat)
+        values = np.clip(st["light_cancel"], 0.0, 1.0) if st is not None else np.array([float(mat.get("kk2b_light_cancel", 0.0))])
         if np.all(values <= 1e-4):
             continue
         group = next((x for x in mat.node_tree.nodes if x.type == "GROUP" and x.node_tree is not None
@@ -335,6 +418,37 @@ def _apply_light_cancel(parts, mat_state, frame_start):
         if len(values) > 1 and np.ptp(values) > 1e-4:
             anim.Curves(mat.node_tree, f"{mat.name} colours (KK2Blender)").curve(
                 f'nodes["{group.name}"].inputs[1].default_value', 0, _frames(len(values), frame_start), floor, group="Light cancel")
+
+
+def _apply_shadow_tint(parts, state_for, toon_globals, frame_start):
+    """KK's shadow colour (item colour 7, `_ShadowColor`) with the scene's ambient shadow tints the toon
+    group's shaded side (look.shadow_tint, KKBP's model of the game's shaders); light cancel lifts it."""
+    from . import look, toon
+    g = toon_globals or {}
+    amb = np.asarray(g.get("ambient", [DEFAULT_AMBIENT]), dtype=np.float64)
+    strength = np.asarray(g.get("ambient_strength", [DEFAULT_AMBIENT_STRENGTH]), dtype=np.float64)
+    for mat in _mesh_materials(parts):
+        st = state_for(mat)
+        if st is None or not mat.use_nodes:
+            continue
+        group = next((x for x in mat.node_tree.nodes if x.type == "GROUP" and x.node_tree is not None
+                      and x.node_tree.name == toon.GROUP), None)
+        if group is None or "Shadow Tint" not in group.inputs:
+            continue
+        sc = st["colors"][:, 6, :3]
+        n = len(sc)
+        a = amb if len(amb) == n else np.repeat(amb[:1], n, axis=0)
+        s = strength if len(strength) == n else np.repeat(strength[:1], n)
+        tint = look.shadow_tint(sc, a, s)
+        lc = np.clip(st["light_cancel"], 0, 1)[:, None] if mat.get("kk2b_light_cancel_prop") else 0.0
+        tint = tint + (1.0 - tint) * lc
+        if np.all(np.abs(tint - 1.0) < 1e-4):
+            continue
+        group.inputs["Shadow Tint"].default_value = (*tint[0], 1.0)
+        if look.changes(tint):
+            c = anim.Curves(mat.node_tree, f"{mat.name} colours (KK2Blender)")
+            for i in range(3):
+                c.curve(f'nodes["{group.name}"].inputs[3].default_value', i, _frames(n, frame_start), tint[:, i], group="Shadow tint")
 
 
 OUTLINE_MOD = "KK2Blender outline"
@@ -358,7 +472,7 @@ def _outline_material(color):
     return mat
 
 
-def _apply_item_outline(parts, mat_state, effects, frame_start):
+def _apply_item_outline(parts, state_for, effects, frame_start):
     """KK's item shaders draw an outline (line colour and width per item, scaled by the scene's global
     line width); here an inverted hull, as KKBP outlines characters: a Solidify shell with flipped
     normals drawn in the line colour with backface culling."""
@@ -370,6 +484,7 @@ def _apply_item_outline(parts, mat_state, effects, frame_start):
         mats = [m for m in part.data.materials if m is not None and m.get("kk2b_line")]
         if not mats:
             continue
+        mat_state = state_for(mats[0])
         if mat_state is not None:
             width, color = mat_state["line_width"], mat_state["line_color"][0]
         else:

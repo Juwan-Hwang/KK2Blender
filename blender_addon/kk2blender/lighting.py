@@ -70,7 +70,7 @@ def _world(color, strength):
     bpy.context.scene.world = world
     world.use_nodes = True
     nodes = world.node_tree.nodes
-    bg = next((n for n in nodes if n.type == "BACKGROUND"), None)
+    bg = next((n for n in nodes if n.type == "BACKGROUND" and n.name != "KK2Blender camera background"), None)
     if bg is None:
         bg = nodes.new("ShaderNodeBackground")
         out = next((n for n in nodes if n.type == "OUTPUT_WORLD"), None) or nodes.new("ShaderNodeOutputWorld")
@@ -129,3 +129,100 @@ def apply(preset_id: str, camera: bpy.types.Object | None, studio_lights=(), amb
     scene.view_settings.exposure = preset.exposure
     scene["kk2b_bloom"] = preset.bloom
     scene["kk2b_lighting"] = preset.id
+
+
+CAMERA_BG = "KK2Blender camera background"
+
+
+def apply_background(folder, preset_id: str, frame_start: int = 1, log=print):
+    """What the camera sees behind the scene (exporter 0.1.8): the camera's background colour, the
+    skybox when it clears to one, Studio's or the map's background picture (stretched over the frame,
+    as Studio draws it), switched per frame. Only camera rays see it; everything else is lit by the
+    preset's world colour, which with "Studio match" follows Unity's ambient light per frame (the map's
+    time of day changes it)."""
+    import numpy as np
+    from . import anim, look
+    ch = look.channels(folder.scene_tracks)
+    if ch is None:
+        return False
+    info = folder.scene.get("look") or {}
+    world = bpy.context.scene.world or bpy.data.worlds.new("KK2Blender World")
+    bpy.context.scene.world = world
+    world.use_nodes = True
+    tree = world.node_tree
+    nodes, links = tree.nodes, tree.links
+    light_bg = next((n for n in nodes if n.type == "BACKGROUND" and n.name != CAMERA_BG), None)
+    out = next((n for n in nodes if n.type == "OUTPUT_WORLD"), None)
+    if light_bg is None or out is None:
+        return False
+    frames = np.arange(len(look.get(ch, "clear_flags")), dtype=np.float64) + frame_start
+    curves = anim.Curves(world.node_tree, "World (KK2Blender)")
+    if PRESETS[preset_id].keep_studio_lights:
+        amb = look.ambient(ch)
+        light_bg.inputs["Color"].default_value = (*amb[0], 1.0)
+        if look.changes(amb):
+            for i in range(3):
+                curves.curve(f'nodes["{light_bg.name}"].inputs[0].default_value', i, frames, amb[:, i], group="Ambient")
+    plan = look.background(ch, len(info.get("skyboxes") or []), len(info.get("background_images") or []))
+    rgb = nodes.new("ShaderNodeRGB")
+    rgb.location = (-900, 300)
+    col = look.srgb_to_linear(plan["color"])
+    rgb.outputs[0].default_value = (*col[0], 1.0)
+    if look.changes(col):
+        for i in range(3):
+            curves.curve(f'nodes["{rgb.name}"].outputs[0].default_value', i, frames, col[:, i], group="Background")
+    current = rgb.outputs[0]
+
+    def layer(tex_node, weights, label):
+        nonlocal current
+        mix = nodes.new("ShaderNodeMix")
+        mix.data_type = "RGBA"
+        mix.label = label
+        mix.location = (tex_node.location.x + 300, tex_node.location.y)
+        links.new(current, mix.inputs[6])
+        links.new(tex_node.outputs["Color"], mix.inputs[7])
+        mix.inputs[0].default_value = float(weights[0])
+        if look.changes(weights):
+            curves.curve(f'nodes["{mix.name}"].inputs[0].default_value', 0, frames, weights, group="Background",
+                         interpolation="CONSTANT")
+        current = mix.outputs[2]
+
+    used = 0
+    for i, sky in enumerate(info.get("skyboxes") or []):
+        p = folder.path / sky["file"] if sky.get("file") else None
+        if p is None or not p.exists() or not plan["sky"][:, i].any():
+            continue
+        env = nodes.new("ShaderNodeTexEnvironment")
+        env.location = (-900, 0 - 300 * i)
+        env.image = bpy.data.images.load(str(p), check_existing=True)
+        layer(env, plan["sky"][:, i], f"skybox {i}")
+        used += 1
+    coord = None
+    for j, img in enumerate(info.get("background_images") or []):
+        p = folder.path / img["file"] if img.get("file") else None
+        if p is None or not p.exists() or not plan["image"][:, j].any():
+            continue
+        if coord is None:
+            coord = nodes.new("ShaderNodeTexCoord")
+            coord.location = (-1200, -600)
+        tex = nodes.new("ShaderNodeTexImage")
+        tex.location = (-900, -600 - 300 * j)
+        tex.image = bpy.data.images.load(str(p), check_existing=True)
+        tex.extension = "EXTEND"
+        links.new(coord.outputs["Window"], tex.inputs["Vector"])
+        layer(tex, plan["image"][:, j], f"background picture {j}")
+        used += 1
+    cam_bg = nodes.new("ShaderNodeBackground")
+    cam_bg.name = cam_bg.label = CAMERA_BG
+    cam_bg.location = (-200, 300)
+    links.new(current, cam_bg.inputs["Color"])
+    path = nodes.new("ShaderNodeLightPath")
+    path.location = (-200, 600)
+    mix = nodes.new("ShaderNodeMixShader")
+    mix.location = (100, 300)
+    links.new(path.outputs["Is Camera Ray"], mix.inputs[0])
+    links.new(light_bg.outputs[0], mix.inputs[1])
+    links.new(cam_bg.outputs[0], mix.inputs[2])
+    links.new(mix.outputs[0], out.inputs["Surface"])
+    log(f"background: the camera's colour{', ' + str(used) + ' skybox/picture layers' if used else ''}")
+    return True

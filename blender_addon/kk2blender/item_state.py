@@ -128,10 +128,15 @@ def outline_thickness(line_width, global_width) -> np.ndarray:
     scale is matched by eye to Studio's default look (about 1.5 mm at the defaults)."""
     lw = np.clip(np.asarray(line_width, dtype=np.float64), 0.0, None)
     try:
-        g = float(global_width)
+        g = np.clip(np.asarray(global_width, dtype=np.float64), 0.0, None)
     except (TypeError, ValueError):
-        g = 0.5
-    return 0.0015 * lw * (max(g, 0.0) / 0.5)
+        g = np.array(0.5)
+    g = np.where(np.isnan(g), 0.5, g)
+    if g.ndim == 0 or g.size == 1:
+        g = float(g.reshape(-1)[0]) if g.size else 0.5
+    elif lw.ndim == 1 and len(lw) == 1:
+        lw = np.repeat(lw, len(g))
+    return 0.0015 * lw * (g / 0.5)
 
 
 # --- character body alpha mask ------------------------------------------------------------------
@@ -173,26 +178,30 @@ def is_chara_light(meta: dict) -> bool:
 
 # --- scene settings: mirrored or warned -------------------------------------------------------
 
-def scene_warnings(effects: dict | None, map_info: dict | None = None) -> list[str]:
-    """What Studio's scene settings do in the game that the Blender scene doesn't reproduce."""
+def scene_warnings(effects: dict | None, map_info: dict | None = None, has_look: bool = False) -> list[str]:
+    """What Studio's scene settings do in the game that the Blender scene doesn't reproduce. `has_look`:
+    the export carries the per-frame camera look (exporter 0.1.8), which mirrors the colour grading,
+    sun shafts, ambient shadow, line width and the map's time of day; older exports are told so."""
     out = []
     e = effects or {}
-    ace = e.get("ace") or {}
-    if ace.get("no", 0) not in (0, None, -1) and float(ace.get("blend", 0) or 0) > 0:
-        out.append(f"colour grading (Amplify Color LUT {ace.get('no')}, blend {float(ace.get('blend')):.2f}) "
-                   "isn't reproduced; grade in the compositor if needed")
-    if (e.get("sun_shafts") or {}).get("enable"):
-        out.append("sun shafts aren't reproduced")
+    old = " (exporter 0.1.8 exports it: re-export to get it)"
+    if not has_look:
+        ace = e.get("ace") or {}
+        if ace.get("no", 0) not in (0, None, -1) and float(ace.get("blend", 0) or 0) < 1:
+            out.append(f"colour grading (Amplify Color LUT {ace.get('no')}, blend {float(ace.get('blend') or 0):.2f}) "
+                       "isn't reproduced" + old)
+        if (e.get("sun_shafts") or {}).get("enable"):
+            out.append("sun shafts aren't reproduced" + old)
+        amb = e.get("ambient_shadow")
+        if amb and e.get("ambient_shadow_strength") is None and any(abs(float(c) - 0.5019608) > 0.02 for c in list(amb)[:3]):
+            out.append("Studio's ambient shadow tints the toon shadows in the game; without its strength the "
+                       "add-on keeps KKBP's" + old)
+        if map_info and map_info.get("sun") not in (None, 0):
+            names = {1: "evening", 2: "night"}
+            out.append(f"the map is set to {names.get(map_info.get('sun'), map_info.get('sun'))}: its objects and "
+                       "its own lights are exported that way; the world and background don't follow it" + old)
     if e.get("shadow") is False:
         out.append("Studio's shadows are off: the Studio lights were set not to cast shadows")
-    amb = e.get("ambient_shadow")
-    if amb and any(abs(float(c) - 0.5019608) > 0.02 for c in list(amb)[:3]):
-        out.append("Studio's ambient shadow colour changes the toon shadow tint in the game; the add-on's "
-                   "toon shadow keeps its own")
-    if map_info and map_info.get("sun") not in (None, 0):
-        names = {1: "evening", 2: "night"}
-        out.append(f"the map is set to {names.get(map_info.get('sun'), map_info.get('sun'))}: its objects and "
-                   "its own lights are exported that way; the add-on's lighting presets don't change with it")
     return out
 
 
@@ -212,3 +221,66 @@ def is_screen_effect(item: dict, glb_materials: list[dict] | None = None) -> boo
         return True
     shaders = [str((m.get("extras") or {}).get("kk2b_shader", "")).lower() for m in (glb_materials or [])]
     return bool(shaders) and all(any(w in s for w in SCREEN_EFFECT_SHADER_WORDS) for s in shaders)
+
+
+# --- Material Editor and other material changes on items (exporter 0.1.8) ---------------------------
+
+def material_values(meta: dict, data) -> dict:
+    """{property: (frames, comps)} from a "mat:item:<key>:<renderer>:<slot>" channel and its header
+    entry (MaterialSampler's layout: colours 4, floats 1, vectors 4, textures 5 = name index, offset xy,
+    scale xy). Rows without a sample take the nearest one."""
+    d = _fill(np.asarray(data, dtype=np.float64))
+    out, at = {}, 0
+    for kind, width in (("colors", 4), ("floats", 1), ("vectors", 4), ("textures", 5)):
+        for prop in meta.get(kind, []):
+            out[prop] = d[:, at:at + width]
+            at += width
+    return out
+
+
+def item_material_channel(header_materials: dict, key, renderer: int | None, material_name: str) -> str | None:
+    """The channel of one prop material: same item, renderer and game material name (the glb's, without
+    Blender's ".001" suffix)."""
+    if renderer is None:
+        return None
+    prefix = f"mat:item:{key}:{renderer}:"
+    for name, meta in (header_materials or {}).items():
+        if name.startswith(prefix) and meta.get("material") == material_name:
+            return name
+    return None
+
+
+def override_state(base: dict | None, values: dict, n: int) -> dict:
+    """The item's look for one material: what the material itself held each frame (Studio's settings
+    and Material Editor's edits both land there) where the channel has the property, else the item's
+    Studio settings (`base`, mat_track's dict)."""
+    st = {k: v.copy() for k, v in (base or {}).items()}
+    if not st:
+        st = {"colors": np.ones((n, 8, 4)), "emission": np.zeros((n, 4)), "emission_power": np.zeros(n),
+              "light_cancel": np.zeros(n), "line_color": np.zeros((n, 4)), "line_width": np.ones(n)}
+    if "_Color" in values:
+        st["colors"][:, 0, :] = values["_Color"]
+    if "_ShadowColor" in values:
+        st["colors"][:, 6, :] = values["_ShadowColor"]
+    if "_EmissionColor" in values:
+        st["emission"] = values["_EmissionColor"]
+    if "_EmissionPower" in values:
+        st["emission_power"] = values["_EmissionPower"][:, 0]
+    if "_LightCancel" in values:
+        st["light_cancel"] = values["_LightCancel"][:, 0]
+    if "_LineColor" in values:
+        st["line_color"] = values["_LineColor"]
+    if "_LineWidthS" in values:
+        st["line_width"] = values["_LineWidthS"][:, 0]
+    if "_MainTex" in values:
+        st["main_tex"] = values["_MainTex"]  # name index, offset xy, scale xy
+    return st
+
+
+def texture_swapped(values: dict) -> list[str]:
+    """Texture slots whose texture changes during the clip (the prop keeps the one at export)."""
+    out = []
+    for prop, v in values.items():
+        if v.shape[1] == 5 and prop.startswith("_") and len(v) > 1 and np.ptp(v[:, 0]) > 0.5:
+            out.append(prop)
+    return out

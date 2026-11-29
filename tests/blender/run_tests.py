@@ -508,6 +508,288 @@ def test_old_export_without_coverage_tracks():
     assert tri.data.materials[:] == [] or tri.data.materials[0].node_tree.nodes.get("KK2Blender item colour") is None
 
 
+LOOK_LAYOUT = None
+
+
+def _save_lut(path, invert=True, size=32, pixels=None):
+    img = bpy.data.images.new("lut", size * size, size, alpha=True)
+    px = np.zeros((size, size * size, 4), dtype=np.float32)
+    for b in range(size):
+        for g in range(size):
+            r = np.arange(size) / (size - 1)
+            px[g, b * size:(b + 1) * size, 0] = r
+            px[g, b * size:(b + 1) * size, 1] = g / (size - 1)
+            px[g, b * size:(b + 1) * size, 2] = b / (size - 1)
+    px[..., 3] = 1
+    if invert:
+        px[..., :3] = 1 - px[..., :3]
+    if pixels is not None:
+        px[..., :3] = pixels
+    img.pixels.foreach_set(px.ravel())
+    img.filepath_raw = str(path)
+    img.file_format = "PNG"
+    img.colorspace_settings.name = "Non-Color"
+    img.save()
+    bpy.data.images.remove(img)
+
+
+def _effects_rows(frames, **cols):
+    from kk2blender.look import _fill_rows  # noqa: F401  (the module must import)
+    import importlib
+    layout = ["ace_lut", "ace_lut_blend", "ace_blend", "ace_exposure", "bloom_on", "bloom_intensity", "bloom_threshold",
+              "bloom_blur", "vignette_on", "vignette_intensity", "vignette_blur", "vignette_chromatic", "dof_on",
+              "dof_focal_size", "dof_aperture", "fog_on", "fog_r", "fog_g", "fog_b", "fog_start", "fog_height",
+              "sun_shafts_on", "sun_r", "sun_g", "sun_b", "sun_threshold_r", "sun_threshold_g", "sun_threshold_b",
+              "sun_x", "sun_y", "sun_z", "sun_intensity", "sun_blur_radius", "sun_max_radius", "shadow_on",
+              "ambient_shadow_r", "ambient_shadow_g", "ambient_shadow_b", "ambient_shadow_a", "line_width", "line_color_a",
+              "ambient_r", "ambient_g", "ambient_b", "map_sun", "map_option", "clear_flags", "bg_r", "bg_g", "bg_b",
+              "bg_image", "skybox", "ao_on"]
+    data = np.zeros((frames, len(layout)))
+    data[:, layout.index("ace_lut")] = -1
+    data[:, layout.index("ace_lut_blend")] = -1
+    data[:, layout.index("bg_image")] = -1
+    data[:, layout.index("skybox")] = -1
+    data[:, layout.index("clear_flags")] = 2
+    data[:, layout.index("line_width")] = 0.32
+    data[:, layout.index("ambient_shadow_a")] = 0.15
+    for k, v in cols.items():
+        data[:, layout.index(k)] = v
+    return layout, data
+
+
+def test_lut_grading_renders_like_amplify():
+    """A flat background rendered through the compositor's LUT grading (Workbench and the CPU compositor:
+    the sandbox has no GPU, and Cycles doesn't run under its emulator) comes out as look.lut_lookup gives:
+    a LUT that swaps and inverts channels at full weight."""
+    reset()
+    from kk2blender import effects, k2t, look
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "luts").mkdir()
+    ident = _identity_lut_np()
+    lut = np.stack([ident[..., 2], 1 - ident[..., 0], ident[..., 1]], axis=-1)  # (b, 1 - r, g)
+    _save_lut(tmp / "luts" / "lut_000.png", pixels=lut)
+    layout, data = _effects_rows(1, ace_lut=0, ace_blend=0.0)
+    write_k2t(tmp / "scene.k2t", 1, [("effects", "effects", 0, data, False)], {"effects_layout": layout})
+    folder = SimpleNamespace(path=tmp, scene={"look": {"luts": [{"file": "luts/lut_000.png"}]}},
+                             scene_tracks=k2t.read(tmp / "scene.k2t"))
+    sc = bpy.context.scene
+    cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
+    sc.collection.objects.link(cam)
+    sc.camera = cam
+    sc.render.engine = "BLENDER_WORKBENCH"
+    sc.display.shading.background_type = "VIEWPORT"
+    sc.display.shading.background_color = tuple(look.srgb_to_linear([0.2, 0.55, 0.81]))
+    sc.render.resolution_x = sc.render.resolution_y = 4
+    sc.view_settings.view_transform = "Standard"
+    sc.view_settings.look = "None"
+    sc.render.compositor_device = "CPU"
+    sc.render.image_settings.file_format = "PNG"
+
+    def render(name):
+        out = tmp / f"{name}.png"
+        sc.render.filepath = str(out)
+        bpy.ops.render.render(write_still=True)
+        img = bpy.data.images.load(str(out))
+        return np.array(img.pixels[:]).reshape(4, 4, img.channels)[1, 1, :3]
+
+    plain = render("plain")
+    # Control: can this Blender's compositor read an image at all? (In the sandbox's emulated Blender the
+    # Image node gives black whatever the image; then only the node network and its keys are checked.)
+    probe = bpy.data.node_groups.new("probe", "CompositorNodeTree")
+    probe.interface.new_socket("Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+    pimg = bpy.data.images.load(str(tmp / "luts" / "lut_000.png"))
+    pnode = probe.nodes.new("CompositorNodeImage")
+    pnode.image = pimg
+    probe.links.new(pnode.outputs[0], probe.nodes.new("NodeGroupOutput").inputs[0])
+    sc.compositing_node_group = probe
+    if np.allclose(render("probe"), 0):
+        print("SKIP pixel check: the compositor's Image node reads black here (no GPU / emulated Blender)")
+        tree = effects.apply({}, folder=folder)
+        assert tree.nodes.get("KK2Blender LUT 0") is not None
+        assert sum(1 for n in tree.nodes if n.type == "MAP_UV") == 2
+        return
+    effects.apply({}, folder=folder)
+    graded = render("graded")
+    want = look.lut_lookup(plain, lut)
+    assert not np.allclose(plain, graded, atol=0.05), (plain, graded)
+    assert np.allclose(graded, want, atol=3 / 255), (plain, graded, want)
+
+
+def _identity_lut_np(size=32):
+    lut = np.zeros((size, size * size, 3))
+    for b in range(size):
+        for g in range(size):
+            lut[g, b * size:(b + 1) * size, 0] = np.arange(size) / (size - 1)
+            lut[g, b * size:(b + 1) * size, 1] = g / (size - 1)
+            lut[g, b * size:(b + 1) * size, 2] = b / (size - 1)
+    return lut
+
+
+def _look_folder(tmp, frames=4):
+    """An 0.1.8 export: the camera's look per frame (a LUT blended in, sun shafts, background picture,
+    ambient that changes), a prop with shadow modes and Material Editor values, and a sound."""
+    from kk2blender import item_state
+    import wave
+    import struct
+    tracks = tmp / "tracks"
+    tracks.mkdir(parents=True)
+    (tmp / "luts").mkdir()
+    _save_lut(tmp / "luts" / "lut_000.png")
+    (tmp / "background").mkdir()
+    bgimg = bpy.data.images.new("bg", 4, 4)
+    bgimg.filepath_raw = str(tmp / "background" / "image_000.png")
+    bgimg.file_format = "PNG"
+    bgimg.save()
+    (tmp / "audio").mkdir()
+    w = wave.open(str(tmp / "audio" / "clip_000.wav"), "wb")
+    w.setnchannels(1)
+    w.setsampwidth(2)
+    w.setframerate(8000)
+    w.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(i * 0.1))) for i in range(800)))  # 0.1 s
+    w.close()
+    layout, eff = _effects_rows(frames, ace_lut=0, ace_blend=[0.0, 0.5, 1.0, 1.0], sun_shafts_on=1,
+                                sun_z=[1, 1, -1, 1], sun_x=[0.2, 0.3, 0.4, 0.5], sun_y=0.5, sun_intensity=1.15,
+                                sun_max_radius=0.75, sun_r=1, sun_g=1, sun_b=1, bg_image=[-1, 0, 0, -1],
+                                ambient_r=[0.5, 0.5, 0.2, 0.2], ambient_g=0.5, ambient_b=0.5,
+                                ambient_shadow_r=0.5, ambient_shadow_g=0.5, ambient_shadow_b=0.5)
+    item = [list(rows(np.eye(4))) + [1.0, 1.0] for _ in range(frames)]
+    shadow = np.array([[5, 5], [5, 4], [5, 7], [5, 7]], dtype=float)  # renderer 1: no cast, then shadows only
+    me = np.zeros((frames, 4 + 4 + 1 + 5))
+    me[:, 0:4] = [1, 0.5, 0, 1]
+    me[:, 4:8] = [[1, 1, 1, 1], [0.3, 0.3, 0.6, 1], [0.3, 0.3, 0.6, 1], [1, 1, 1, 1]]
+    me[:, 8] = 0
+    me[:, 9:14] = [[0, 0, 0, 1, 1], [0, 0.25, 0, 1, 1], [0, 0.5, 0, 1, 1], [0, 0.5, 0, 1, 1]]
+    snd = np.zeros((frames, 9))
+    snd[:, 0] = [0, 1, 1, 1]
+    snd[:, 1] = [-1, 0, 0, 0]
+    snd[:, 2] = [0, 0.0, 0.03, 0.06]
+    snd[:, 3] = snd[:, 8] = [1, 1, 0.5, 0.5]
+    snd[:, 4] = 1
+    write_k2t(tracks / "scene.k2t", frames, [
+        ("camera", "camera", 0, np.array([list(rows(translate(0, 1, -3))) + [23.0, 0.1, 100.0, 0.0, 5.0]] * frames), True),
+        ("item:7", "matrix_vis_alpha", 0, np.array(item), True),
+        ("item:7:vis", "bools", 0, np.ones((frames, 2)), True),
+        ("item:7:shadow", "shadow_modes", 0, shadow, False),
+        ("mat:item:7:0:0", "material", 0, me, False),
+        ("effects", "effects", 0, eff, False),
+        ("audio:0", "audio", 0, snd, False),
+    ], {"lights": {}, "effects_layout": layout,
+        "materials": {"mat:item:7:0:0": {"material": "body", "colors": ["_Color", "_ShadowColor"],
+                                         "floats": ["_LightCancel"], "vectors": [], "textures": ["_MainTex"]}}})
+    write_k2t(tracks / "time.k2t", frames, [("time", "seconds", 0, np.arange(frames)[:, None] / 30.0, False)])
+    (tmp / "props").mkdir()
+    m0 = {"name": "body", "pbrMetallicRoughness": {"baseColorFactor": [1, 0.5, 0, 1]},
+          "extras": {"kk2b_shader": "Shader Forge/main_item_studio", "kk2b_color1": True, "kk2b_tint": [1, 0.5, 0, 1]}}
+    write_glb_parts(tmp / "props" / "item_7.glb", [
+        {"translation": (0, 0, 0), "extras": {"kk2b_renderer": 0, "kk2b_active": True}},
+        {"translation": (1, 0, 0), "extras": {"kk2b_renderer": 1, "kk2b_active": True}},
+    ], [m0])
+    scene = {"format": "kk2blender-scene", "version": 1, "complete": True, "exporter": {"version": "0.1.8"},
+             "characters": [], "map": None, "screen": [1920, 1080],
+             "effects": {"line_width": 0.32, "shadow": True, "ace": {"no": 3, "blend": 0.35}, "sun_shafts": {"enable": True}},
+             "look": {"luts": [{"file": "luts/lut_000.png", "name": "lut3"}], "skyboxes": [],
+                      "background_images": [{"file": "background/image_000.png", "name": "bg", "fit": "screen"}]},
+             "audio": {"layout": "playing,clip,time,volume,pitch,loop,mute,spatial_blend,gain",
+                       "clips": [{"name": "bgm", "file": "audio/clip_000.wav", "length": 0.1, "frequency": 8000, "channels": 1}]},
+             "items": [{"key": 7, "name": "Lamp", "track": "item:7", "alpha": 1, "model": "props/item_7.glb"}],
+             "bake": {"fps": 30, "frame_count": frames,
+                      "tracks": {"scene": "tracks/scene.k2t", "time": "tracks/time.k2t"}}}
+    (tmp / "scene.json").write_text(json.dumps(scene))
+
+
+def test_look_and_sound_0_1_8():
+    reset()
+    tmp = Path(tempfile.mkdtemp())
+    _look_folder(tmp)
+    report = build.import_scene(tmp, "studio", "preview", import_characters=False)
+    sc = bpy.context.scene
+    assert not any("re-export" in w for w in report.warnings), report.warnings
+    tree = sc.compositing_node_group
+    lut = tree.nodes["KK2Blender LUT 0"]
+    beams = tree.nodes["KK2Blender sun shafts"]
+    world = sc.world.node_tree
+    cam_bg = world.nodes["KK2Blender camera background"]
+    light_bg = next(n for n in world.nodes if n.type == "BACKGROUND" and n != cam_bg)
+    pic = next(n for n in world.nodes if n.type == "MIX" and n.label == "background picture 0")
+    lamp = bpy.data.objects["Lamp"]
+    parts = sorted((o for o in lamp.children if o.type == "MESH"), key=lambda o: o.get("kk2b_renderer", -1))
+    mat = parts[0].data.materials[0]
+    toon = next(n for n in mat.node_tree.nodes if n.type == "GROUP")
+    # The texture offset is keyed on the material's image nodes; this glb material has none, so
+    # _apply_texture_transform is checked by itself in test_texture_offset_follows_the_material.
+    seen = []
+    for f in range(1, 5):
+        sc.frame_set(f)
+        seen.append((round(lut.inputs[0].default_value, 3), round(beams.inputs["Strength"].default_value, 3),
+                     round(beams.inputs["Sun Position"].default_value[0], 3), round(pic.inputs[0].default_value),
+                     round(light_bg.inputs["Color"].default_value[0], 3), bool(parts[1].visible_shadow),
+                     bool(parts[1].visible_camera), round(toon.inputs["Shadow Tint"].default_value[2], 3)))
+    s = 1.15 * 0.5
+    assert [x[0] for x in seen] == [1.0, 0.5, 0.0, 0.0], seen  # lerp(LUT, identity, blend)
+    assert [x[1] for x in seen] == [round(s, 3), round(s, 3), 0.0, round(s, 3)], seen  # behind the camera on frame 3
+    assert [x[2] for x in seen] == [0.2, 0.3, 0.4, 0.5], seen
+    assert [x[3] for x in seen] == [0, 1, 1, 0], seen
+    assert [x[4] for x in seen] == [0.5, 0.5, 0.2, 0.2], seen
+    assert [x[5] for x in seen] == [True, False, True, True], seen
+    assert [x[6] for x in seen] == [True, True, False, False], seen
+    tints = [x[7] for x in seen]
+    assert tints[0] == 1.0 and tints[1] < 1.0 and tints[3] == 1.0, seen
+    strips = list(sc.sequence_editor.strips_all)
+    assert len(strips) == 1, strips
+    st = strips[0]
+    assert st.frame_final_start == 2, st.frame_final_start  # starts on the second frame
+    assert sc.render.ffmpeg.audio_codec == "AAC"
+    vols = []
+    for f in (2, 3, 4):
+        sc.frame_set(f)
+        vols.append(round(st.volume, 2))
+    assert vols == [1.0, 0.5, 0.5], vols
+
+
+def test_texture_offset_follows_the_material():
+    reset()
+    from kk2blender import staging
+    mat = bpy.data.materials.new("m")
+    mat.use_nodes = True
+    img = mat.node_tree.nodes.new("ShaderNodeTexImage")
+    me = bpy.data.meshes.new("m")
+    me.materials.append(mat)
+    obj = bpy.data.objects.new("o", me)
+    bpy.context.scene.collection.objects.link(obj)
+    mt = np.array([[0, 0, 0, 1, 1], [0, 0.1, 0.25, 2, 1], [0, 0.1, 0.5, 2, 1]], dtype=float)
+    staging._apply_texture_transform([obj], lambda m: {"main_tex": mt}, 1)
+    mapping = img.inputs["Vector"].links[0].from_node
+    assert mapping.type == "MAPPING"
+    seen = []
+    for f in (1, 2, 3):
+        bpy.context.scene.frame_set(f)
+        seen.append((round(mapping.inputs["Location"].default_value[0], 3), round(mapping.inputs["Location"].default_value[1], 3),
+                     round(mapping.inputs["Scale"].default_value[0], 3)))
+    # Unity's uv * scale + offset with glTF's flipped V: location y = 1 - scale y - offset y.
+    assert seen == [(0.0, 0.0, 1.0), (0.1, -0.25, 2.0), (0.1, -0.5, 2.0)], seen
+
+
+def test_lut_mix_identity_part():
+    """With the LUT blended half way to the identity (Amplify with no blend LUT), the LUT's mix factor is
+    the LUT's weight."""
+    reset()
+    from kk2blender import effects, k2t
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "luts").mkdir()
+    _save_lut(tmp / "luts" / "lut_000.png")
+    layout, data = _effects_rows(2, ace_lut=0, ace_blend=[0.35, 0.8])
+    write_k2t(tmp / "scene.k2t", 2, [("effects", "effects", 0, data, False)], {"effects_layout": layout})
+    folder = SimpleNamespace(path=tmp, scene={"look": {"luts": [{"file": "luts/lut_000.png"}]}},
+                             scene_tracks=k2t.read(tmp / "scene.k2t"))
+    tree = effects.apply({}, folder=folder, frame_start=1)
+    mix = tree.nodes["KK2Blender LUT 0"]
+    vals = []
+    for f in (1, 2):
+        bpy.context.scene.frame_set(f)
+        vals.append(round(mix.inputs[0].default_value, 3))
+    assert vals == [0.65, 0.2], vals
+
+
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 
 failed = 0

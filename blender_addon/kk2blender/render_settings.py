@@ -82,3 +82,19 @@ def apply(preset_id: str, aspect: float = 16 / 9, output: str = "//render/frame_
             else:
                 c.device = "CPU"
     scene["kk2b_render"] = p.id
+
+
+def audio_output():
+    """The scene has sound strips: FFmpeg output set to MP4 (H.264) with AAC audio, so a Video render
+    carries the sound. The frames still go to PNG until Media Type is set to Video in Output Properties."""
+    scene = bpy.context.scene
+    f = scene.render.ffmpeg
+    for attr, value in (("format", "MPEG4"), ("codec", "H264"), ("constant_rate_factor", "HIGH"),
+                        ("audio_codec", "AAC"), ("audio_bitrate", 192), ("audio_channels", "STEREO"),
+                        ("audio_mixrate", 48000)):
+        try:
+            setattr(f, attr, value)
+        except (TypeError, ValueError, AttributeError):
+            pass
+    scene.render.use_sequencer = True
+    scene["kk2b_audio"] = True
