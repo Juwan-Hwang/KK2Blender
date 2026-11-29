@@ -110,3 +110,37 @@ def write_glb_lightmapped_quad(path, base_rgba=(200, 100, 50, 255), lightmap_rgb
     total = 12 + 8 + len(j) + 8 + len(binary)
     Path(path).write_bytes(struct.pack("<III", 0x46546C67, 2, total) + struct.pack("<II", len(j), 0x4E4F534A) + j
                            + struct.pack("<II", len(binary), 0x004E4942) + binary)
+
+
+def write_glb_parts(path, parts, materials):
+    """A .glb with one triangle node per part, like a multi-renderer prop: parts are dicts with
+    "translation", "material" (index into `materials`) and optional node "extras"."""
+    positions = np.array([[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0]], dtype="<f4")
+    normals = np.array([[0, 0, 1]] * 3, dtype="<f4")
+    indices = np.array([0, 1, 2], dtype="<u4")
+    binary = positions.tobytes() + normals.tobytes() + indices.tobytes()
+    nodes, meshes = [], []
+    for i, p in enumerate(parts):
+        meshes.append({"name": f"part{i}", "primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}, "indices": 2,
+                                                            "material": p.get("material", 0)}]})
+        node = {"name": f"part{i}", "mesh": i, "translation": list(p.get("translation", (0, 0, 0)))}
+        if p.get("extras"):
+            node["extras"] = p["extras"]
+        nodes.append(node)
+    gltf = {
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": list(range(len(nodes)))}],
+        "nodes": nodes, "meshes": meshes, "materials": materials,
+        "buffers": [{"byteLength": len(binary)}],
+        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36},
+                        {"buffer": 0, "byteOffset": 36, "byteLength": 36},
+                        {"buffer": 0, "byteOffset": 72, "byteLength": 12}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                       "min": [0, 0, 0], "max": [0.1, 0.1, 0]},
+                      {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"},
+                      {"bufferView": 2, "componentType": 5125, "count": 3, "type": "SCALAR"}],
+    }
+    j = json.dumps(gltf).encode()
+    j += b" " * ((4 - len(j) % 4) % 4)
+    total = 12 + 8 + len(j) + 8 + len(binary)
+    Path(path).write_bytes(struct.pack("<III", 0x46546C67, 2, total) + struct.pack("<II", len(j), 0x4E4F534A) + j
+                           + struct.pack("<II", len(binary), 0x004E4942) + binary)

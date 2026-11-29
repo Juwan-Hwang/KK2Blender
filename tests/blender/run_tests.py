@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT / "tests" / "python"))
 
 import kk2blender  # noqa: E402
 from kk2blender import anim, build, character, lighting, pose, render_settings, space  # noqa: E402
-from conftest import write_glb_lightmapped_quad, write_glb_triangle, write_k2t  # noqa: E402
+from conftest import write_glb_lightmapped_quad, write_glb_parts, write_glb_triangle, write_k2t  # noqa: E402
 
 kk2blender.register()
 
@@ -366,6 +366,115 @@ def test_outlines_of_blended_parts_draw_dithered():
     assert outline.use_backface_culling
     assert cloth.surface_render_method == "BLENDED"
     assert lines and "1 outline" in lines[0], lines
+
+
+def _coverage_folder(tmp, frames=4, version="0.1.7"):
+    """An export with one multi-part item (renderer visibility, colours, emission, light cancel, line),
+    a screen-effect item and a spot light whose angle, range and shadow change."""
+    from kk2blender import item_state
+    tracks = tmp / "tracks"
+    tracks.mkdir(parents=True)
+    item = [list(rows(np.eye(4))) + [1.0, 1.0] for _ in range(frames)]
+    vis = np.array([[1, 1], [1, 1], [1, 0], [1, 0]], dtype=float)[:frames]
+    mat = np.zeros((frames, item_state.ITEM_MAT_WIDTH))
+    mat[:, 0:32] = 1.0
+    mat[:, 0:4] = [[1, 0.5, 0, 1], [0.5, 0.5, 0, 1], [0.5, 0.5, 0, 1], [1, 0.5, 0, 1]][:frames]
+    mat[:, 32:36] = [1, 0, 0, 1]
+    mat[:, 36] = [0, 1, 1, 0][:frames]
+    mat[:, 37] = 1.0  # light cancel: unlit
+    mat[:, 38:42] = [0, 0, 1, 1]
+    mat[:, 42] = 1.0
+    spot = []
+    for f in range(frames):
+        spot.append(list(rows(translate(0, 2, 0))) + [1, 1, 1, 1.0, 5.0 + f, 20.0 + 10 * f, 1.0, 0.0 if f < 2 else 1.0])
+    write_k2t(tracks / "scene.k2t", frames, [
+        ("item:7", "matrix_vis_alpha", 0, np.array(item), True),
+        ("item:7:vis", "bools", 0, vis, False),
+        ("item:7:mat", "item_material", 0, mat, False),
+        ("item:8", "matrix_vis_alpha", 0, np.array(item), True),
+        ("light:0", "light", 0, np.array(spot), False),
+    ], {"lights": {"light:0": {"name": "Spot", "type": "spot", "owner": "studio_light"}}})
+    write_k2t(tracks / "time.k2t", frames, [("time", "seconds", 0, np.arange(frames)[:, None] / 30.0, False)])
+    (tmp / "props").mkdir()
+    m0 = {"name": "body", "pbrMetallicRoughness": {"baseColorFactor": [1, 0.5, 0, 1]},
+          "extras": {"kk2b_shader": "Shader Forge/main_item_studio", "kk2b_color1": True, "kk2b_tint": [1, 0.5, 0, 1],
+                     "kk2b_emission": True, "kk2b_light_cancel_prop": True, "kk2b_light_cancel": 1.0,
+                     "kk2b_line": True, "kk2b_line_width": 1.0, "kk2b_line_color": [0, 0, 1, 1]}}
+    write_glb_parts(tmp / "props" / "item_7.glb", [
+        {"translation": (0, 0, 0), "extras": {"kk2b_renderer": 0, "kk2b_active": True}},
+        {"translation": (1, 0, 0), "extras": {"kk2b_renderer": 1, "kk2b_active": True}},
+        {"translation": (2, 0, 0), "extras": {"kk2b_renderer": 5, "kk2b_active": False}},
+    ], [m0])
+    write_glb_parts(tmp / "props" / "item_8.glb", [{"translation": (0, 0, 0)}],
+                    [{"name": "mat_Vignette (Instance)", "alphaMode": "BLEND"}])
+    scene = {"format": "kk2blender-scene", "version": 1, "complete": True, "exporter": {"version": version},
+             "characters": [], "map": None,
+             "effects": {"line_width": 0.5, "shadow": True, "ace": {"no": 3, "blend": 0.35}},
+             "items": [{"key": 7, "name": "Lamp", "track": "item:7", "alpha": 1, "model": "props/item_7.glb"},
+                       {"key": 8, "name": "Vignette", "track": "item:8", "alpha": 1, "model": "props/item_8.glb",
+                        "asset": {"bundle": "studio/xukmi/xukmifx.unity3d", "file": "Vignette"}}],
+             "bake": {"fps": 30, "frame_count": frames,
+                      "tracks": {"scene": "tracks/scene.k2t", "time": "tracks/time.k2t"}}}
+    (tmp / "scene.json").write_text(json.dumps(scene))
+
+
+def test_item_coverage_0_1_7():
+    reset()
+    tmp = Path(tempfile.mkdtemp())
+    _coverage_folder(tmp)
+    report = build.import_scene(tmp, "studio", "preview", import_characters=False)
+    sc = bpy.context.scene
+    lamp = bpy.data.objects["Lamp"]
+    parts = sorted((o for o in lamp.children if o.type == "MESH"), key=lambda o: o.get("kk2b_renderer", -1))
+    assert [p.get("kk2b_renderer") for p in parts] == [0, 1, 5], [p.get("kk2b_renderer") for p in parts]
+    seen = []
+    for f in range(1, 5):
+        sc.frame_set(f)
+        seen.append(tuple(bool(p.hide_render) for p in parts))
+    # Renderer 1 is switched off on frames 3-4; renderer 5 didn't show at export and has no track column.
+    assert seen == [(False, False, True), (False, False, True), (False, True, True), (False, True, True)], seen
+    mat = parts[0].data.materials[0]
+    nodes = mat.node_tree.nodes
+    mix = nodes["KK2Blender item colour"]
+    emit = nodes["KK2Blender item emission"]
+    ratios, emission = [], []
+    for f in range(1, 5):
+        sc.frame_set(f)
+        ratios.append(round(mix.inputs[7].default_value[0], 3))
+        emission.append(round(emit.outputs[0].default_value[0], 3))
+    assert ratios == [1.0, 0.5, 0.5, 1.0], ratios
+    assert emission == [0.0, 1.0, 1.0, 0.0], emission
+    toon = next(n for n in nodes if n.type == "GROUP")
+    assert abs(toon.inputs["Shadow"].default_value - 1.0) < 1e-6  # light cancel 1: unlit
+    mod = parts[0].modifiers.get("KK2Blender outline")
+    assert mod is not None and mod.use_flip_normals and abs(mod.thickness - 0.0015) < 1e-6
+    assert parts[0].data.materials[-1].use_backface_culling
+    vig = bpy.data.objects["Vignette"]
+    assert vig.hide_render and all(o.hide_render for o in vig.children)
+    spot = next(o for o in bpy.data.objects if o.type == "LIGHT" and o.data.type == "SPOT")
+    angles, shadows, ranges = [], [], []
+    for f in range(1, 5):
+        sc.frame_set(f)
+        angles.append(round(math.degrees(spot.data.spot_size)))
+        shadows.append(bool(spot.data.use_shadow))
+        ranges.append(round(spot.data.cutoff_distance, 2))
+    assert angles == [20, 30, 40, 50], angles
+    assert shadows == [False, False, True, True], shadows
+    assert ranges == [5.0, 6.0, 7.0, 8.0], ranges
+    assert any("LUT 3" in line for line in report.warnings), report.warnings
+
+
+def test_old_export_without_coverage_tracks():
+    """An export from before 0.1.7 (no per-renderer marks or material track) imports as before."""
+    reset()
+    tmp = Path(tempfile.mkdtemp())
+    write_scene_folder(tmp)
+    build.import_scene(tmp, "soft", "preview", import_characters=False)
+    chair = bpy.data.objects["Chair"]
+    tri = next(o for o in chair.children if o.type == "MESH")
+    bpy.context.scene.frame_set(1)
+    assert not tri.hide_render and not tri.modifiers
+    assert tri.data.materials[:] == [] or tri.data.materials[0].node_tree.nodes.get("KK2Blender item colour") is None
 
 
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

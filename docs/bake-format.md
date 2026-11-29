@@ -75,12 +75,22 @@ with the same path gets `#2`. Header fields: `renderers` (per path: renderer nam
 | `studiocam:<key>` | 14 | a camera object placed in Studio: world matrix, shown, active |
 | `item:<key>` | 14 (13 before 0.1.6) | Studio item world matrix, shown, item Alpha (Studio slider or Timeline; fades only the item's alpha renderers, whose glb materials carry `extras.kk2b_item_alpha`) |
 | `item:<key>:bone:<path>` | 12 | bones of animated or skinned items, item-relative |
+| `item:<key>:vis` (0.1.7) | renderers | per renderer below the item (`GetComponentsInChildren<Renderer>(true)` order): `enabled` and its GameObject active. The prop's glb marks each mesh node with `extras.kk2b_renderer` (that index) and `extras.kk2b_active` (shown at export) |
+| `item:<key>:mat` (0.1.7) | 43 | the item's Studio look: `color[0..7]` RGBA (32), emission RGBA, emission power, light cancel, line colour RGBA, line width |
+| `map:<n>:vis` (0.1.7) | renderers | per renderer of exported map part `n` (scene.json `map.parts[n].vis_track`), as for items |
 | `folder:<key>` | 13 | Studio folder world matrix, shown |
 | `light:<n>` | 20 | world matrix, RGB, intensity, range, spot angle, enabled, shadow strength |
 | `map` | 13 | map root world matrix, shown |
 
 Header `lights` says each light's name, type, owner (`studio_light`, `camera` for Studio's
-character light, `map`, `other`) and Studio key.
+character light, `map`, `other`) and Studio key. Every track is sampled at the end of the frame
+(`WaitForEndOfFrame`), after all `Update`/`LateUpdate` work, so plugins that move bones or switch
+renderers (KKPE, NodesConstraints, Renderer Editor, Timeline interpolables) are in the bake.
+
+Props' glb material extras (0.1.7): `kk2b_shader` (game shader), and for Studio items `kk2b_color1` +
+`kk2b_tint` (takes colour 1; the colour baked into the texture), `kk2b_emission`, `kk2b_light_cancel_prop`
++ `kk2b_light_cancel`, `kk2b_line` + `kk2b_line_width` + `kk2b_line_color`, and `kk2b_pattern_baked`
+when the game's shader drew the item's patterns into the texture (unlit).
 
 ## scene.json
 
@@ -95,6 +105,7 @@ character light, `map`, `other`) and Studio key.
 | `map` | number, name, asset, option, sun (time of day), position, rotation, `parts` (each `map/part_NNN.glb` with its matrix relative to the map root) |
 | `studio_cameras` | key, name, parent, track of each camera object |
 | `saved_views` | Studio's saved camera views: index, matrix, fov, target distance |
-| `effects` | Studio's scene effects: AO, bloom, DOF, fog, vignette, sun shafts, ramp, line width, character light |
+| `effects` | Studio's scene effects: AO, bloom, DOF, fog, vignette, sun shafts, ramp, line width, character light, `ambient` (Unity's ambient light, 0.1.7) |
+| `warnings` (0.1.7) | scene-level notes: what the game draws that the export doesn't carry (also in diagnostics.json `scene` and diagnostics.txt) |
 | `bake` | fps, frame_count, duration, source (`timeline` or `fixed_length`), settle time, track files |
 | `kkbp` | where the KKBP request and result are, and its state |
