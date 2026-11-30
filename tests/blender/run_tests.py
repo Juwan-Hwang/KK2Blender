@@ -8,6 +8,7 @@ F-curves on Blender 5's slotted Actions, the pose a bake produces, camera, light
 
 import json
 import math
+import os
 import sys
 import tempfile
 import traceback
@@ -790,7 +791,301 @@ def test_lut_mix_identity_part():
     assert vals == [0.65, 0.2], vals
 
 
-TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+# --- Endfield look 0.1.9 ------------------------------------------------------------------------------------
+
+def _ef_scene():
+    reset()
+    from kk2blender import endfield as ef
+    sc = bpy.context.scene
+    sc.render.engine = "CYCLES"
+    sc.cycles.samples = 1
+    sc.cycles.use_denoising = False
+    sc.cycles.filter_width = 0.01
+    sc.view_settings.view_transform = "Standard"
+    sc.view_settings.look = "None"
+    for g in [g for g in bpy.data.node_groups if g.name.startswith("KK2Blender Endfield")]:
+        bpy.data.node_groups.remove(g)
+    ef.settings_group()
+    ef.push_settings(sc)
+    return ef, sc
+
+
+def _ef_grid(sc, builders):
+    """Renders one emissive quad per builder (builder(tree) -> colour socket) side by side with an
+    orthographic camera and returns the linear RGB at each quad's centre (from an EXR)."""
+    n = len(builders)
+    for i, build_fn in enumerate(builders):
+        me = bpy.data.meshes.new(f"q{i}")
+        # the quad sits 3 units off its origin, so the Shade group's radial fill direction stays horizontal
+        me.from_pydata([(3 - 0.5, -0.5, 0), (3 + 0.5, -0.5, 0), (3 + 0.5, 0.5, 0), (3 - 0.5, 0.5, 0)], [], [(0, 1, 2, 3)])
+        ob = bpy.data.objects.new(f"q{i}", me)
+        ob.location = (i - 3.0, 0.0, 0.0)
+        sc.collection.objects.link(ob)
+        mat = bpy.data.materials.new(f"q{i}")
+        mat.use_nodes = True
+        t = mat.node_tree
+        for nd in list(t.nodes):
+            t.nodes.remove(nd)
+        em_ = t.nodes.new("ShaderNodeEmission")
+        out = t.nodes.new("ShaderNodeOutputMaterial")
+        t.links.new(build_fn(t), em_.inputs["Color"])
+        t.links.new(em_.outputs[0], out.inputs["Surface"])
+        me.materials.append(mat)
+    cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
+    cam.data.type = "ORTHO"
+    cam.data.ortho_scale = float(n)
+    cam.location = ((n - 1) / 2.0, 0.0, 5.0)
+    sc.collection.objects.link(cam)
+    sc.camera = cam
+    sc.render.resolution_x, sc.render.resolution_y = 4 * n, 4
+    sc.render.image_settings.file_format = "OPEN_EXR"
+    sc.render.image_settings.color_depth = "32"
+    out = Path(tempfile.mkdtemp()) / "grid.exr"
+    sc.render.filepath = str(out)
+    bpy.ops.render.render(write_still=True)
+    img = bpy.data.images.load(str(out))
+    px = np.array(img.pixels[:]).reshape(4, 4 * n, img.channels)
+    return np.array([px[2, 4 * i + 2, :3] for i in range(n)])
+
+
+def test_endfield_key_driver_follows_the_camera():
+    ef, sc = _ef_scene()
+    from kk2blender import endfield_math as em
+    cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
+    sc.collection.objects.link(cam)
+    # the depsgraph evaluates the Settings group's drivers only while a material in the scene uses it
+    me = bpy.data.meshes.new("user")
+    me.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
+    mat = bpy.data.materials.new("user")
+    mat.use_nodes = True
+    mat.node_tree.nodes.new("ShaderNodeGroup").node_tree = ef.settings_group()
+    me.materials.append(mat)
+    sc.collection.objects.link(bpy.data.objects.new("user", me))
+    for loc, target in (((0.35, -2.6, 1.4), (0, 0, 1.25)), ((-2.0, -1.0, 3.0), (0, 0, 1.0)), ((1.5, 2.0, 1.2), (0, 0, 1.2))):
+        from mathutils import Vector
+        cam.location = loc
+        cam.rotation_euler = (Vector(target) - Vector(loc)).to_track_quat("-Z", "Y").to_euler()
+        ef.drive_key(cam, 32.0, 12.0)
+        bpy.context.view_layer.update()
+        sc.frame_set(sc.frame_current)
+        got = np.array(ef.get_global("Key"))
+        fwd = np.array((Vector(target) - Vector(loc)).normalized())
+        want = np.array(em.key_direction(tuple(fwd), 32.0, 12.0))
+        assert np.allclose(got, want, atol=2e-3), (loc, got, want)
+        back = np.array(ef.get_global("Cam Back"))
+        assert np.allclose(back, -fwd, atol=1e-4), (back, -fwd)
+
+
+def test_endfield_shade_graph_matches_math():
+    ef, sc = _ef_scene()
+    from kk2blender import endfield_math as em
+    st = sc.kk2b_endfield
+    rv = ef.rig_values(st)
+    m = em.material_values(rv)
+    ef.set_global("Spec Mul", 0.0)       # specular and page lights depend on the view; checked by eye
+    ef.set_global("Page On", 0.0)
+    kv = dict(em.profile("cloth"), _UseDiffRampMap=0.0)
+    samples = [((0.8, 0.3, 0.2), 1.0), ((0.8, 0.3, 0.2), 0.3), ((0.8, 0.3, 0.2), -0.6),
+               ((0.2, 0.5, 0.9), 0.55), ((0.9, 0.9, 0.9), 0.0), ((0.05, 0.05, 0.05), 0.8)]
+
+    def builder(albedo, ndl):
+        def b(t):
+            n = t.nodes.new("ShaderNodeGroup")
+            n.node_tree = ef.shade_group()
+            n.inputs["Albedo"].default_value = (*albedo, 1.0)
+            off = m["_ShadowOffset"] * m["_DisableBackLitFlatten"]
+            n.inputs["NdotL"].default_value = max(min(ndl + off, 1.0), -1.0)
+            n.inputs["Use Ramp"].default_value = 0.0
+            for sock, prop in (("Shadow Brightness", "_ShadowColorBrightness"), ("Shadow Saturation", "_ShadowColorSaturation"),
+                               ("Metallic", "_Metallic"), ("Specular", "_Specular"), ("Smoothness", "_Smoothness")):
+                n.inputs[sock].default_value = kv[prop]
+            return n.outputs["Color"]
+        return b
+
+    got = _ef_grid(sc, [builder(a, d) for a, d in samples])
+    want = np.array([em.shade(a, d, 1.0, kv, rv) for a, d in samples])
+    assert np.allclose(got, want, rtol=2e-3, atol=2e-3), (got, want)
+
+
+def test_endfield_face_sdf_graph_matches_math():
+    ef, sc = _ef_scene()
+    from kk2blender import endfield_math as em
+    samples = [(0.2, 0.3, 0.9), (0.5, 0.5, 0.0), (0.7, 0.6, -0.4), (0.9, 0.95, -0.9), (0.4, 0.2, 0.6)]
+
+    def builder(r, g, front):
+        def b(t):
+            n = t.nodes.new("ShaderNodeGroup")
+            n.node_tree = ef.light_group()
+            for k, v in (("Use SDF", 1.0), ("SDF R", r), ("SDF G", g), ("Light Front", front), ("Mask G", 0.0)):
+                n.inputs[k].default_value = v
+            add = t.nodes.new("ShaderNodeMath")
+            add.operation = "MULTIPLY_ADD"
+            t.links.new(n.outputs["NdotL"], add.inputs[0])
+            add.inputs[1].default_value, add.inputs[2].default_value = 0.25, 0.5   # -2..2 -> 0..1
+            c = t.nodes.new("ShaderNodeCombineXYZ")
+            for j in range(3):
+                t.links.new(add.outputs[0], c.inputs[j])
+            return c.outputs[0]
+        return b
+
+    got = _ef_grid(sc, [builder(*s) for s in samples])[:, 0] * 4.0 - 2.0
+    want = np.array([float(em.face_sdf(r, g, f)) for r, g, f in samples])
+    assert np.allclose(got, want, atol=2e-3), (got, want)
+
+
+def test_endfield_grade_curve_matches_math():
+    ef, sc = _ef_scene()
+    vals = [0.0, 0.05, 0.18, 0.5, 1.0, 1.8]
+
+    def builder(v):
+        def b(t):
+            n = t.nodes.new("ShaderNodeGroup")
+            n.node_tree = ef.grade_group("")
+            n.inputs["Color"].default_value = (v, v * 0.5, v * 0.25, 1.0)
+            n.inputs["Original"].default_value = (0, 0, 0, 1)
+            return n.outputs["Color"]
+        return b
+
+    got = _ef_grid(sc, [builder(v) for v in vals])
+    want = np.array([[np.interp(c, ef.GRADE_IN, ef.GRADE_OUT) for c in (v, v * 0.5, v * 0.25)] for v in vals])
+    assert np.allclose(got, want, atol=2e-3), (got, want)
+
+
+def _ef_fake_kkbp_character(sc):
+    """A KKBP-shaped character: an armature-less mesh with a light/dark material (KKBP's 'shader' group
+    with Light, Dark, Hidden and Light alpha inputs) and an outline material."""
+    grp = bpy.data.node_groups.new(".KK fake", "ShaderNodeTree")
+    for nm, kind in (("Dark", "NodeSocketColor"), ("Light", "NodeSocketColor"), ("Light alpha", "NodeSocketFloat"),
+                     ("Hidden", "NodeSocketFloat")):
+        grp.interface.new_socket(nm, in_out="INPUT", socket_type=kind)
+    grp.interface.new_socket("Shader", in_out="OUTPUT", socket_type="NodeSocketShader")
+    gi, go = grp.nodes.new("NodeGroupInput"), grp.nodes.new("NodeGroupOutput")
+    em_ = grp.nodes.new("ShaderNodeEmission")
+    grp.links.new(gi.outputs["Light"], em_.inputs["Color"])
+    grp.links.new(em_.outputs[0], go.inputs[0])
+    img = bpy.data.images.new("tex", 4, 4)
+    img.pixels = [0.6, 0.4, 0.3, 1.0] * 16
+    mats = []
+    for name, outline in (("cloth_a", False), ("Outline cloth_a", True)):
+        mat = bpy.data.materials.new(name)
+        mat.use_nodes = True
+        t = mat.node_tree
+        sh = t.nodes.new("ShaderNodeGroup")
+        sh.name = "shader"
+        sh.node_tree = grp
+        if not outline:
+            tex = t.nodes.new("ShaderNodeTexImage")
+            tex.image = img
+            t.links.new(tex.outputs["Color"], sh.inputs["Light"])
+            t.links.new(tex.outputs["Color"], sh.inputs["Dark"])
+            t.links.new(tex.outputs["Alpha"], sh.inputs["Light alpha"])
+        else:
+            mat["kkbp_outline"] = True
+            sh.inputs["Hidden"].default_value = 0.0
+        t.links.new(sh.outputs[0], t.nodes["Material Output"].inputs["Surface"])
+        mat["kkbp_template"] = "KK Light Dark"
+        mats.append(mat)
+    me = bpy.data.meshes.new("body")
+    me.from_pydata([(0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1)], [], [(0, 1, 2, 3)])
+    for m in mats:
+        me.materials.append(m)
+    ob = bpy.data.objects.new("body", me)
+    ob["kkbp_key"] = "c1"
+    sc.collection.objects.link(ob)
+    return mats
+
+
+def _ef_state(mats):
+    out = []
+    for m in mats:
+        t = m.node_tree
+        sh = t.nodes["shader"]
+        src = {k: (sh.inputs[k].links[0].from_node.name, sh.inputs[k].links[0].from_socket.name) if sh.inputs[k].is_linked else None
+               for k in ("Light", "Dark", "Hidden", "Light alpha")}
+        out.append((len(t.nodes), len(t.links), src, round(sh.inputs["Hidden"].default_value, 4)))
+    return out
+
+
+def test_endfield_apply_twice_and_remove():
+    ef, sc = _ef_scene()
+    mats = _ef_fake_kkbp_character(sc)
+    before = _ef_state(mats)
+    st = sc.kk2b_endfield
+    st.talos_dir = ""
+    lines = ef.apply(sc)
+    assert "cloth" in lines[0], lines
+    once = _ef_state(mats)
+    assert mats[0].node_tree.nodes.get("EF Shade") is not None
+    assert mats[0]["kk2b_endfield"] == "cloth"
+    # Light and Dark come from the layer; the outline hides its back faces (Cycles has no culling)
+    assert once[0][2]["Light"][0] == "EF Grade" and once[0][2]["Dark"][0] == "EF Grade"
+    assert once[1][2]["Hidden"][0] == "EF Outline Hidden"
+    ef.apply(sc)
+    assert _ef_state(mats) == once, (once, _ef_state(mats))     # nothing stacks
+    assert sum(1 for g in bpy.data.node_groups if g.name == "KK2Blender Endfield Shade") == 1
+    ef.remove(sc)
+    assert _ef_state(mats) == before, (before, _ef_state(mats))
+    assert not any(n.name.startswith("EF ") for m in mats for n in m.node_tree.nodes)
+    assert ef.SUN not in sc.objects and ef.STAGE not in sc.objects
+    assert "kk2b_endfield" not in mats[0]
+
+
+def test_endfield_bangs_copies_keep_their_material_after_the_outline_modifier():
+    # KKBP's outline is a Solidify with a material offset; the bangs copies come after it and must keep
+    # their own material slot (they once landed on a new, empty slot and rendered white)
+    ef, sc = _ef_scene()
+    mats = [bpy.data.materials.new(n) for n in ("face", "eye", "Outline face", "Outline eye")]
+    me = bpy.data.meshes.new("head")
+    me.from_pydata([(0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1), (2, 0, 0), (2, 0, 1)], [], [(0, 1, 2, 3), (1, 4, 5, 2)])
+    for m in mats:
+        me.materials.append(m)
+    me.polygons[1].material_index = 1
+    ob = bpy.data.objects.new("head", me)
+    sc.collection.objects.link(ob)
+    cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
+    cam.location = (0.5, -3.0, 0.5)
+    sc.collection.objects.link(cam)
+    sc.camera = cam
+    sol = ob.modifiers.new("Outline Modifier", "SOLIDIFY")
+    sol.thickness, sol.use_flip_normals, sol.use_rim, sol.material_offset = -0.01, True, False, 2
+    ef.add_bangs_modifier(ob, [mats[0], mats[1]], 0.03)
+    bpy.context.view_layer.update()
+    ev = ob.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh()
+    at = ev.attributes[ef.THROUGH_ATTR]
+    vals = [0.0] * len(ev.polygons)
+    at.data.foreach_get("value", vals)
+    copies = sorted(p.material_index for p, v in zip(ev.polygons, vals) if v > 0.5)
+    assert copies == [0, 1], copies
+    shells = sorted(p.material_index for p, v in zip(ev.polygons, vals) if v <= 0.5)
+    assert shells == [0, 1, 2, 3], shells
+
+
+def test_endfield_face_occluder_wires_and_unwires():
+    # the face copies are clear glass to camera rays (transparent to the rest); remove puts KKBP's surface back
+    ef, sc = _ef_scene()
+    mats = _ef_fake_kkbp_character(sc)
+    m = mats[0]
+    out = m.node_tree.nodes["Material Output"]
+    eye = m.copy()
+    assert ef.through_alpha(m, occluder=True)
+    mix = out.inputs["Surface"].links[0].from_node
+    assert mix.name.startswith("EF Through Occluder"), mix.name
+    assert mix.inputs[1].links[0].from_node.name == "shader"
+    assert m.node_tree.nodes["EF Through Glass"].inputs["IOR"].default_value == 1.0
+    assert ef.through_alpha(eye)
+    paths = [n for n in eye.node_tree.nodes if n.bl_idname == "ShaderNodeLightPath"]
+    assert paths and paths[0].outputs["Transmission Depth"].is_linked
+    ef.unwire_material(m)
+    assert out.inputs["Surface"].links[0].from_node.name == "shader"
+    assert not any(n.name.startswith("EF ") for n in m.node_tree.nodes)
+    ef.unwire_material(eye)
+    sh = eye.node_tree.nodes["shader"]
+    assert sh.inputs["Light alpha"].links[0].from_node.bl_idname == "ShaderNodeTexImage"
+    assert not any(n.name.startswith("EF ") for n in eye.node_tree.nodes)
+
+
+TESTS = [v for k, v in sorted(globals().items())
+         if k.startswith("test_") and os.environ.get("KK2B_TESTS", "") in k]  # KK2B_TESTS: run a subset
 
 failed = 0
 for t in TESTS:

@@ -6,12 +6,14 @@ face, scenefile) can be tested without Blender.
 
 
 def register():
-    from . import outfits, ui
+    from . import endfield_ui, outfits, ui
     ui.register()
     outfits.register()
+    endfield_ui.register()
 
 
 def unregister():
-    from . import outfits, ui
+    from . import endfield_ui, outfits, ui
+    endfield_ui.unregister()
     outfits.unregister()
     ui.unregister()

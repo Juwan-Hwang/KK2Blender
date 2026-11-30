@@ -65,6 +65,11 @@ Blender side (5.2 or later, Windows or Linux):
 Lighting presets: **Soft anime** (default), **Studio match** (Studio's own lights), **Cinematic**,
 **Daylight**. Render presets: Preview, Final (EEVEE 1080p), Final 4K, Cycles.
 
+**Endfield look** (0.1.9, KK2Blender > Endfield look > Apply): an Arknights: Endfield style toon layer over
+every KKBP character, ported from the Talos Shader Tech Preview's character shading. It reads ramps, the
+face SDF and the grade LUT from your own Talos install (the **Talos folder** setting); none are shipped.
+Details, what is 1:1 and what is approximated: [docs/endfield-look.md](docs/endfield-look.md).
+
 ## Known gaps
 
 - Nothing here has run inside the game yet; the first in-game test is [docs/testing-plan.md](docs/testing-plan.md).
