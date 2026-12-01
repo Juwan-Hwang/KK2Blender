@@ -92,11 +92,23 @@ def _float(floats: dict, names) -> float | None:
     return None
 
 
+def is_game_mask(*names: str) -> bool:
+    """The material of the head's "o_Mask" quad (AlphaMaskMultiply): the game never draws it, but
+    exports from before exporter 0.1.4 carry it and Blender draws it as a dark plate over the face."""
+    for n in names:
+        base = (n or "").split(".")[0].strip()
+        if base in ("m_Mask", "o_Mask") or base.startswith("o_Mask("):
+            return True
+    return False
+
+
 def classify(info: MaterialInfo) -> Classified:
     """The kind of surface `info` is, with the reason (for the report)."""
     template = info.template or ""
     drivable = template in DRIVABLE_TEMPLATES
     through = info.role in THROUGH_BANGS_ROLES
+    if is_game_mask(info.name, info.game_name):
+        return Classified("skip", "the game's o_Mask quad, never drawn in game (hidden)", False, False)
     if not drivable:
         why = f"template {template}" if template else "no KKBP template"
         return Classified("skip", f"{why}: not a light/dark material, left as KKBP drew it", False, through)

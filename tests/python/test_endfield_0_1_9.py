@@ -266,3 +266,11 @@ def test_every_kind_has_a_talos_class():
     for k in cls.KINDS:
         if k != "skip":
             assert k in em.CLASS_OF_KIND
+
+
+def test_game_mask_quad_is_skipped():
+    # the head's o_Mask quad (old exports) is never drawn by the game: skip it, never drive it
+    assert C(name="m_Mask").kind == "skip" and not C(name="m_Mask").drivable
+    assert C(name="m_Mask.001").kind == "skip"
+    assert cls.is_game_mask("o_Mask(Clone)")
+    assert not cls.is_game_mask("cf_m_face_00", "mask_cloth")

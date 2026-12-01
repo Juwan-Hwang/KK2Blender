@@ -1998,6 +1998,11 @@ def apply(scene, log=log_default):
                 kept[m.name] = (m.get(TAG), vals)
     remove_bangs_modifiers(scene)
     remove_grade(scene)
+    try:  # imports from before add-on 0.1.10 left the o_Mask quad showing as a dark plate on the face
+        from .character import hide_game_mask
+        hide_game_mask(scene.objects, log)
+    except Exception as e:
+        log(f"o_Mask quad not hidden: {e}")
     index = talos_index(st.talos_dir)
     lut = index.get(GRADE_LUT, "") if st.grading else ""
     scene["kk2b_endfield_grade_lut"] = lut

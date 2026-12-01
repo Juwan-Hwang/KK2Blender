@@ -728,6 +728,38 @@ class CharacterBake:
                 break
 
 
+def hide_game_mask(objects, log=print) -> int:
+    """Hides the head's o_Mask quad (material m_Mask) through KKBP's Hidden parameter. The game never
+    draws it; exports from before exporter 0.1.4 carry it, and Blender drew it as a dark plate over the
+    face. Returns how many materials it hid."""
+    import sys
+    from . import kkbp_link
+    from .endfield_classify import is_game_mask
+    try:
+        pkg = kkbp_link.api().__name__.rpartition(".")[0]
+    except kkbp_link.KkbpMissing:
+        return 0
+    templates = sys.modules.get(pkg + ".templates")
+    if templates is None:
+        return 0
+    done = set()
+    for obj in objects:
+        if getattr(obj, "type", None) != "MESH":
+            continue
+        for mat in obj.data.materials:
+            if mat is None or mat in done or not is_game_mask(mat.name):
+                continue
+            try:
+                templates.param(mat, "hidden").default_value = 1.0
+            except Exception as e:
+                log(f"o_Mask quad not hidden on {mat.name}: {e}")
+                continue
+            done.add(mat)
+    if done:
+        log(f"hid the game's o_Mask quad ({len(done)} material(s)); it's never drawn in game")
+    return len(done)
+
+
 def apply(ch, bundle, tracks, frame_start, log, export_folder=None, toon_globals=None):
     bake = CharacterBake(ch, bundle, tracks, frame_start, log)
     arm = ch.armature
@@ -748,6 +780,10 @@ def apply(ch, bundle, tracks, frame_start, log, export_folder=None, toon_globals
     bake.apply_root()
     bake.apply_face()
     bake.apply_visibility()
+    try:
+        hide_game_mask(ch.parts(), log)
+    except Exception as e:  # a look fix; never lose the character over it
+        log(f"o_Mask quad not hidden: {e}")
     bake.apply_outfit_schedule()
     try:
         bake.apply_body_alpha_mask()
