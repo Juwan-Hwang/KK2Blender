@@ -88,6 +88,12 @@ class CharacterBake:
         ml = {b.name: _np(b.matrix_local) for b in arm.data.bones}
         parents = {b.name: (b.parent.name if b.parent else None) for b in arm.data.bones}
         by_id = {b.id: b for b in skeleton.bones}
+        try:
+            # Remembered for the experimental bone physics (physics.py); changes nothing on its own.
+            from . import physics
+            physics.store_bone_map(arm, matches, rest, {b.id: b.game_scale for b in skeleton.bones}, self.tracks.header)
+        except Exception as e:
+            self.log(f"bone map not stored: {e}")
         posed = {}
         for bid, m in matches.items():
             rows = pose.fill_gaps(self.tracks.full("bone:" + m.path))
@@ -760,9 +766,13 @@ def hide_game_mask(objects, log=print) -> int:
     return len(done)
 
 
-def apply(ch, bundle, tracks, frame_start, log, export_folder=None, toon_globals=None):
+def apply(ch, bundle, tracks, frame_start, log, export_folder=None, toon_globals=None, character_id=None, extras=None):
+    """extras: the import's optional Blender alternatives and enhancements (build.Extras); None or its
+    defaults change nothing."""
     bake = CharacterBake(ch, bundle, tracks, frame_start, log)
     arm = ch.armature
+    if arm is not None and character_id is not None:
+        arm["kk2b_character"] = character_id
     if arm is not None:
         # The baked skeleton is hundreds of bones; drawn in front they bury the character in black.
         arm.show_in_front = False
@@ -792,7 +802,7 @@ def apply(ch, bundle, tracks, frame_start, log, export_folder=None, toon_globals
     if export_folder is not None:
         try:
             from . import cloth
-            cloth.apply(bake, export_folder, frame_start)
+            cloth.apply(bake, export_folder, frame_start, simulate=bool(extras and extras.simulate_cloth))
         except Exception as e:  # cloth is a rare extra; never lose the character over it
             log(f"cloth not applied: {e}")
     try:
@@ -811,3 +821,9 @@ def apply(ch, bundle, tracks, frame_start, log, export_folder=None, toon_globals
         bake.apply_eye_textures()
     except Exception as e:  # eye looks are a nicety; never fail the import over them
         log(f"eye look not applied: {e}")
+    if arm is not None and extras is not None and extras.simulate_bones and character_id is not None:
+        try:
+            from . import physics
+            physics.bake_bone_physics(arm, frame_start=frame_start, log=log)
+        except Exception as e:  # experimental; the recorded bones stay
+            log(f"bone physics not simulated: {e}")

@@ -70,6 +70,18 @@ every KKBP character, ported from the Talos Shader Tech Preview's character shad
 face SDF and the grade LUT from your own Talos install (the **Talos folder** setting); none are shipped.
 Details, what is 1:1 and what is approximated: [docs/endfield-look.md](docs/endfield-look.md).
 
+**Long exports** (Studio 0.1.10): the bake is written in 30 s segments with lossless compression
+(a channel that never changes is stored once; moving ones as XOR deltas without zero bytes; Blender
+restores every bit). An export that stops (disk full, crash, Cancel) continues from the last finished
+segment the next time you press Export All on the same scene with the same settings; free disk space is
+checked before and during the export. Turn off **Record Unity cloth vertices** to make exports with
+simulated skirts much smaller (and simulate the cloth in Blender instead).
+
+**Optional in Blender** (add-on 0.1.12, all off by default): subdivision smoothing, motion blur and
+volumetric fog under *Blender enhancements*; and, experimental, Blender cloth, bone physics (hair,
+skirts, chest) and particle effects instead of the recorded game result, switchable per garment or chain
+and back at any time from the panel. Details: [docs/bake-format.md](docs/bake-format.md#add-on-options-0112).
+
 ## Known gaps
 
 - Nothing here has run inside the game yet; the first in-game test is [docs/testing-plan.md](docs/testing-plan.md).
@@ -85,6 +97,7 @@ Details, what is 1:1 and what is approximated: [docs/endfield-look.md](docs/endf
 | Track format (C#) | `dotnet test kk_plugin/tests` |
 | Add-on logic | `pytest tests/python` (includes reading a file written by the C# code) |
 | Add-on in Blender | `blender -b --factory-startup --python-exit-code 1 --python tests/blender/run_tests.py` |
+| Optional features in Blender | `blender -b --factory-startup --python-exit-code 1 --python tests/blender/run_extras_0_1_12.py` |
 | End to end with KKBP | `KKBP_SRC=<kkbp source> blender -b --python-exit-code 1 --python tests/blender/run_kkbp_integration.py` |
 
 The end-to-end test builds a KKBP test bundle with KKBP's own test tool, writes an export around it

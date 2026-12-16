@@ -82,7 +82,9 @@ jobs:
           mkdir -p ~/blender
           curl -sSL "https://download.blender.org/release/Blender${BLENDER_VERSION%.*}/blender-${BLENDER_VERSION}-linux-x64.tar.xz" | tar -xJ -C ~/blender --strip-components=1
       - name: Blender tests
-        run: ~/blender/blender -b --factory-startup --python-exit-code 1 --python tests/blender/run_tests.py
+        run: |
+          ~/blender/blender -b --factory-startup --python-exit-code 1 --python tests/blender/run_tests.py
+          ~/blender/blender -b --factory-startup --python-exit-code 1 --python tests/blender/run_extras_0_1_12.py
       - name: KKBP (pinned) for the end-to-end test
         env:
           KKBP_TAG: v2026.11.25

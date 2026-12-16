@@ -182,9 +182,10 @@ def lut_images(folder_path, look_info: dict | None) -> list:
 
 # --- the whole tree -------------------------------------------------------------------------------
 
-def apply(effects: dict | None, extra_bloom: float = 0.0, folder=None, frame_start: int = 1, log=print):
+def apply(effects: dict | None, extra_bloom: float = 0.0, folder=None, frame_start: int = 1, log=print, mist: bool = True):
     """Builds the compositor group for the scene. `extra_bloom` is the lighting preset's own bloom,
-    used when Studio's bloom is off. `folder` (an ExportFolder) brings the 0.1.8 per-frame look."""
+    used when Studio's bloom is off. `folder` (an ExportFolder) brings the 0.1.8 per-frame look.
+    `mist` False leaves Studio's fog out (a volumetric fog takes its place)."""
     scene = bpy.context.scene
     effects = effects or {}
     ch = look.channels(folder.scene_tracks) if folder is not None else None
@@ -193,7 +194,7 @@ def apply(effects: dict | None, extra_bloom: float = 0.0, folder=None, frame_sta
     for n in pp_notes:
         log(n)
     bloom = _enabled(effects, "bloom")
-    fog = _enabled(effects, "fog")
+    fog = _enabled(effects, "fog") if mist else None
     vignette = _enabled(effects, "vignette")
     images = lut_images(folder.path, look_info) if folder is not None else []
     weights = identity = None

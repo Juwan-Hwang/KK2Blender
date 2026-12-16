@@ -1084,8 +1084,9 @@ def test_endfield_face_occluder_wires_and_unwires():
     assert not any(n.name.startswith("EF ") for n in eye.node_tree.nodes)
 
 
+_WANT = [w for w in os.environ.get("KK2B_TESTS", "").split(",")] or [""]
 TESTS = [v for k, v in sorted(globals().items())
-         if k.startswith("test_") and os.environ.get("KK2B_TESTS", "") in k]  # KK2B_TESTS: run a subset
+         if k.startswith("test_") and any(w in k for w in _WANT)]  # KK2B_TESTS: run a subset (comma-separated)
 
 failed = 0
 for t in TESTS:

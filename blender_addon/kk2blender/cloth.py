@@ -5,6 +5,9 @@ own space). Its bundle mesh says it is cloth (extensions.kk.cloth) and every Ble
 its game mesh and vertex (the _KK_MESH and _KK_VERTEX attributes). The cloth's vertices are split
 into their own object, and a point cache (.pc2) written from the bake replaces their positions
 after the armature, so they move exactly as the game simulated them.
+
+The export also carries each cloth's Unity settings (Studio 0.1.10, header "cloth"); physics.py can
+put a Blender Cloth simulation on the same object instead, switchable either way after import.
 """
 
 from __future__ import annotations
@@ -84,28 +87,40 @@ def _split(obj, ordinal):
     return new[0] if new else None
 
 
-def apply(bake, export_folder: Path, frame_start: int):
-    """Cloth caches for every cloth mesh of one character (bake: character.CharacterBake)."""
+def apply(bake, export_folder: Path, frame_start: int, simulate: bool = False):
+    """Cloth caches for every cloth mesh of one character (bake: character.CharacterBake).
+
+    Every Unity cloth mesh is also listed on the armature (physics.CLOTH_INFO), so the experimental
+    Blender cloth can be switched on later; with `simulate`, it is set up and switched on now."""
+    import json
     meshes = bake.mapped("meshes")
     tracks = bake.tracks
+    settings = tracks.header.get("cloth") or {}
     cloth_meshes = []
     for p in bake.bundle.passes:
         for m in p.meshes:
             ext = (getattr(m, "extensions", None) or {}).get("kk", {})
             info = meshes.get(m.id, {})
             path = info.get("path")
-            if path and (ext.get("cloth") or ("cloth:" + path) in tracks):
+            if path and (ext.get("cloth") or ("cloth:" + path) in tracks or ("cloth:" + path) in settings):
                 cloth_meshes.append((m.id, info))
     if not cloth_meshes:
         return 0
     arm = bake.ch.armature
+    records = {mesh_id: {"path": info["path"], "ordinal": int(info.get("ordinal", -1)),
+                         "cache": ("cloth:" + info["path"]) in tracks,
+                         "settings": ("cloth:" + info["path"]) in settings}
+               for mesh_id, info in cloth_meshes}
+    if arm is not None:
+        arm["kk2b_cloth"] = json.dumps(records)
     cache_dir = export_folder / "cache"
     done = 0
     for mesh_id, info in cloth_meshes:
         ch = "cloth:" + info["path"]
         bone = "bone:" + info["path"]
         if ch not in tracks or bone not in tracks:
-            bake.log(f"cloth {mesh_id}: no baked cloth for it")
+            if ch not in settings:
+                bake.log(f"cloth {mesh_id}: no baked cloth for it")
             continue
         verts = pose.fill_gaps(tracks.full(ch)).reshape(bake.n, -1, 3).astype(np.float64)
         place = space.unity_to_blender(space.rows_to_matrices(pose.fill_gaps(tracks.full(bone))))
@@ -135,8 +150,16 @@ def apply(bake, export_folder: Path, frame_start: int):
             if arm_mod is not None:
                 with bpy.context.temp_override(object=target):
                     bpy.ops.object.modifier_move_to_index(modifier=mod.name, index=arm_mod + 1)
+            target["kk2b_cloth_mode"] = "unity"
             done += 1
             break
     if done:
         bake.log(f"cloth caches on {done} meshes")
+    if simulate and arm is not None:
+        try:
+            from . import physics
+            n = physics.use_blender_cloth(arm, log=bake.log)
+            bake.log(f"cloth: {n} garment(s) set to Blender simulation (experimental; press Bake cloth)")
+        except Exception as e:  # experimental; the Unity cache stays
+            bake.log(f"Blender cloth not set up: {e}")
     return done

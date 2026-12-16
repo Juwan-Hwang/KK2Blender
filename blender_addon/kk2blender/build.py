@@ -13,6 +13,25 @@ FRAME_START = 1
 
 
 @dataclass
+class Extras:
+    """Optional Blender alternatives and enhancements; all off by default, which leaves the import as
+    it always was. The experimental ones can also be switched on (and off) after import from the panel."""
+
+    simulate_cloth: bool = False      # Blender Cloth instead of the Unity cloth cache (experimental)
+    simulate_bones: bool = False      # spring-bone simulation of the dynamic bone chains (experimental)
+    particles: bool = False           # approximate particle systems for Studio's effects (experimental)
+    subdivision: bool = False
+    subdivision_levels: int = 1
+    motion_blur: bool = False
+    shutter: float = 0.5
+    volumetric_fog: bool = False
+
+    def any(self) -> bool:
+        return any((self.simulate_cloth, self.simulate_bones, self.particles, self.subdivision, self.motion_blur,
+                    self.volumetric_fog))
+
+
+@dataclass
 class Report:
     lines: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -42,8 +61,9 @@ def _clear_startup_scene():
 
 
 def import_scene(path, lighting_preset="soft", render_preset="final", import_characters=True,
-                 map_from_library=True, light_factor=1.0) -> Report:
+                 map_from_library=True, light_factor=1.0, extras: Extras | None = None) -> Report:
     report = Report()
+    extras = extras or Extras()
     started = time.time()
     folder = scenefile.open_folder(path)
     for note in folder.notes:
@@ -101,7 +121,8 @@ def import_scene(path, lighting_preset="soft", render_preset="final", import_cha
                     tracks = folder.character_tracks(ch_info)
                     character.apply(ch, ch.bundle(), tracks, FRAME_START,
                                     lambda text, n=ch_info["name"]: report.info(f"{n}: {text}"), folder.path,
-                                    toon_globals=toon_globals)
+                                    toon_globals=toon_globals, character_id=ch_info.get("id"),
+                                    extras=extras if extras.any() else None)
                     report.info(f"{ch_info['name']}: done in {time.time() - t0:.1f} s")
                 except Exception as e:  # one character failing shouldn't lose the rest of the scene
                     import traceback
@@ -119,8 +140,13 @@ def import_scene(path, lighting_preset="soft", render_preset="final", import_cha
         report.warn(f"background not applied: {e}")
     render_settings.apply(render_preset, aspect)
     try:
+        fog_volume = None
+        if extras.volumetric_fog:
+            from . import enhance
+            fog_volume = enhance.add_volumetric_fog(folder, FRAME_START, report.info)
         effects.apply(folder.scene.get("effects"), extra_bloom=lighting.PRESETS[lighting_preset].bloom,
-                      folder=folder, frame_start=FRAME_START, log=lambda t: report.warn(f"scene: {t}"))
+                      folder=folder, frame_start=FRAME_START, log=lambda t: report.warn(f"scene: {t}"),
+                      mist=fog_volume is None)
     except Exception as e:
         report.warn(f"scene effects not applied: {e}")
     effects.apply_ambient_occlusion(folder.scene.get("effects"), folder)
@@ -131,6 +157,20 @@ def import_scene(path, lighting_preset="soft", render_preset="final", import_cha
             report.info("sound: FFmpeg output set to MP4 with AAC audio (set Media Type to Video to render a film with it)")
     except Exception as e:
         report.warn(f"sound not added: {e}")
+    if extras.particles:
+        try:
+            from . import particles
+            particles.build(folder, FRAME_START, report.info)
+        except Exception as e:  # experimental; never lose the scene over it
+            report.warn(f"particles not built: {e}")
+    if extras.subdivision or extras.motion_blur:
+        from . import enhance
+        if extras.subdivision:
+            n = enhance.add_subdivision(enhance.character_meshes(), extras.subdivision_levels)
+            report.info(f"subdivision: {n} character mesh(es) smoothed at render level {extras.subdivision_levels}")
+        if extras.motion_blur:
+            enhance.set_motion_blur(True, extras.shutter)
+            report.info(f"motion blur on, shutter {extras.shutter:g} frames")
     scene.frame_set(FRAME_START)
     report.info(f"scene built in {time.time() - started:.1f} s: {folder.frame_count} frames at {folder.fps} fps")
     return report
