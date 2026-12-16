@@ -6,6 +6,7 @@ Pure Python and numpy, so it runs (and is tested) outside Blender.
 from __future__ import annotations
 
 import json
+import mmap
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -69,7 +70,12 @@ class TrackFile:
 
 def read(path) -> TrackFile:
     path = Path(path)
-    data = path.read_bytes()
+    # Mapped, not read: a long clip's track file can be several gigabytes.
+    with open(path, "rb") as f:
+        try:
+            data = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+        except ValueError:  # empty file
+            data = b""
     if len(data) < 8 or data[:4] != MAGIC:
         raise TrackFileError(f"{path} is not a KK2Blender track file")
     (length,) = struct.unpack_from("<I", data, 4)

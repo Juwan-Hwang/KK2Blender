@@ -75,7 +75,30 @@ namespace KK2Blender
                 yield return current;
             }
             Restore();
+            DropScratch();
             Finished = true;
+        }
+
+        private string scratchDir;
+        private readonly List<TrackSet> spilling = new List<TrackSet>();
+
+        private void DropScratch()
+        {
+            foreach (var t in spilling)
+            {
+                t.Dispose();
+            }
+            spilling.Clear();
+            if (scratchDir != null && Directory.Exists(scratchDir))
+            {
+                try
+                {
+                    Directory.Delete(scratchDir, true);
+                }
+                catch (IOException)
+                {
+                }
+            }
         }
 
         private void Fail(Exception e)
@@ -201,6 +224,15 @@ namespace KK2Blender
             sceneSampler.Effects = effects;
             sceneSampler.Audio = audio;
             var time = new TrackSet();
+            // Long clips hold gigabytes of frames: record them to a scratch file, not memory.
+            scratchDir = Path.Combine(Folder, ".scratch");
+            foreach (var s in charSamplers)
+            {
+                s.Tracks.SpillTo(scratchDir);
+            }
+            sceneSampler.Tracks.SpillTo(scratchDir);
+            spilling.AddRange(charSamplers.Select(c => c.Tracks));
+            spilling.Add(sceneSampler.Tracks);
 
             int fps = plugin.Fps.Value;
             bool useTimeline = TimelineLink.Available && TimelineLink.RealDuration > 0f;
@@ -285,6 +317,7 @@ namespace KK2Blender
             }
             sceneSampler.Tracks.Save(Path.Combine(tracksDir, "scene.k2t"), sceneSampler.Header());
             time.Save(Path.Combine(tracksDir, "time.k2t"), new JsonObject().Set("subject", "time"));
+            DropScratch();
 
             scene.Set("bake", new JsonObject()
                 .Set("fps", fps)

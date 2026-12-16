@@ -61,6 +61,43 @@ namespace KK2Blender.Tests
         }
 
         [Fact]
+        public void SpilledChannelsMatchInMemoryOnes()
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "k2t_spill_" + Guid.NewGuid().ToString("N"));
+            byte[] Record(bool spill)
+            {
+                var t = new TrackSet();
+                if (spill)
+                {
+                    t.SpillTo(dir);
+                }
+                for (int f = 0; f < 3000; f++)
+                {
+                    t.BeginFrame(f);
+                    var wide = new float[7000];
+                    wide[f % 7000] = f;
+                    t.Put("wide", "points", wide);
+                    t.Put("still", "x", new[] { 3f, 4f });
+                    if (f >= 10 && f < 2000)
+                    {
+                        t.Put("late", "x", (float)f);
+                    }
+                }
+                Assert.Equal(1234f, t.Channels[0].At(1234, 1234));
+                Assert.Equal(15f, t.Channels[2].At(15, 0));
+                var ms = new MemoryStream();
+                t.Save(ms);
+                t.Dispose();
+                return ms.ToArray();
+            }
+            var a = Record(false);
+            var b = Record(true);
+            Assert.Equal(a, b);
+            Assert.Empty(Directory.GetFiles(dir));
+            Directory.Delete(dir);
+        }
+
+        [Fact]
         public void TrailingFramesArePaddedOnSave()
         {
             var t = new TrackSet();
