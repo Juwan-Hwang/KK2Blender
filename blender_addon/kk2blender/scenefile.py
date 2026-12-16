@@ -9,7 +9,7 @@ from pathlib import Path
 from . import k2t
 
 FORMAT = "kk2blender-scene"
-SUPPORTED_VERSION = 1
+SUPPORTED_VERSION = 2
 
 
 class ExportFolderError(Exception):
@@ -34,7 +34,7 @@ class ExportFolder:
         return int(self.scene["bake"]["frame_count"])
 
     def character_tracks(self, character: dict) -> k2t.TrackFile:
-        return k2t.read(self.path / character["tracks"])
+        return k2t.read_any(self.path, character["tracks"])
 
 
 def open_folder(path) -> ExportFolder:
@@ -55,8 +55,8 @@ def open_folder(path) -> ExportFolder:
     tracks = scene.get("bake", {}).get("tracks", {})
     folder = ExportFolder(
         path, scene,
-        k2t.read(path / tracks["time"]) if "time" in tracks else None,
-        k2t.read(path / tracks["scene"]) if "scene" in tracks else None)
+        k2t.read_any(path, tracks["time"]) if "time" in tracks else None,
+        k2t.read_any(path, tracks["scene"]) if "scene" in tracks else None)
     folder.bundles = find_bundles(folder)
     return folder
 

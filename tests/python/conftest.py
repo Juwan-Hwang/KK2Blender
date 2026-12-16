@@ -144,3 +144,57 @@ def write_glb_parts(path, parts, materials):
     total = 12 + 8 + len(j) + 8 + len(binary)
     Path(path).write_bytes(struct.pack("<III", 0x46546C67, 2, total) + struct.pack("<II", len(j), 0x4E4F534A) + j
                            + struct.pack("<II", len(binary), 0x004E4942) + binary)
+
+
+def xor4_encode(bits, chunk_records=None):
+    """Python xor4 encoder for tests (docs/bake-format.md): bits (count, width) uint32 -> bytes."""
+    bits = np.ascontiguousarray(bits, dtype=np.uint32)
+    count, width = bits.shape
+    chunk_records = chunk_records or max(1, 262144 // width)
+    out = bytearray()
+    prev = np.zeros(width, dtype=np.uint32)
+    for s in range(0, count, chunk_records):
+        rec = bits[s:s + chunk_records]
+        n = rec.shape[0]
+        x = (rec ^ np.vstack([prev[None], rec[:-1]])).reshape(-1)
+        prev = rec[-1].copy()
+        planes = []
+        for p in range(4):
+            b = ((x >> np.uint32(8 * p)) & np.uint32(0xFF)).astype(np.uint8)
+            mask = b != 0
+            planes.append((np.packbits(mask, bitorder="little").tobytes(), b[mask].tobytes()))
+        encoded = 16 + sum(len(a) + len(b) for a, b in planes)
+        out += struct.pack("<I", n)
+        if n * width * 4 <= encoded:
+            out += struct.pack("<I", 0) + rec.astype("<u4").tobytes()
+        else:
+            out += struct.pack("<I", 1) + struct.pack("<IIII", *[len(b) for _, b in planes])
+            for a, b in planes:
+                out += a + b
+    return bytes(out)
+
+
+def write_k2t_v2(path, frame_count, channels, header=None):
+    """Format 2 writer for tests. channels: (name, kind, start, bits (count, width) uint32, encoding)
+    with encoding "constant", "raw" or "xor4"."""
+    infos, data = [], bytearray()
+    for name, kind, start, bits, encoding in channels:
+        bits = np.asarray(bits, dtype=np.uint32)
+        offset = len(data)
+        if encoding == "constant":
+            blob = bits[:1].astype("<u4").tobytes()
+        elif encoding == "raw":
+            blob = bits.astype("<u4").tobytes()
+        else:
+            blob = xor4_encode(bits)
+        data += blob
+        data += b"\0" * ((4 - len(blob) % 4) % 4)
+        infos.append({"name": name, "kind": kind, "width": bits.shape[1], "start": start, "count": bits.shape[0],
+                      "constant": encoding == "constant", "encoding": "raw" if encoding == "constant" else encoding,
+                      "offset": offset, "size": len(blob)})
+    h = dict(header or {})
+    h["k2t_version"] = 2
+    h["frame_count"] = frame_count
+    h["channels"] = infos
+    body = bytes(data)
+    Path(path).write_bytes(b"K2T2" + struct.pack("<IQ", 2, 16 + len(body)) + body + json.dumps(h).encode())

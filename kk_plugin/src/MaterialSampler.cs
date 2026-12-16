@@ -126,7 +126,7 @@ namespace KK2Blender
                     record[at++] = s.x;
                     record[at++] = s.y;
                 }
-                if (layout.channel.Count > 0 && layout.channel.Start + layout.channel.Count > frame)
+                if (layout.channel.End > frame)
                 {
                     continue; // a material shared by two renderers at this path is recorded once
                 }

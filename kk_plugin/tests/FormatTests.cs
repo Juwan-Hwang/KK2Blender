@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using KK2Blender.Format;
 using Xunit;
@@ -8,14 +10,21 @@ namespace KK2Blender.Tests
 {
     public class TrackSetTests
     {
-        private static (string header, byte[] data) Split(byte[] file)
+        private static TrackReader Saved(TrackSet t, JsonObject header = null)
         {
-            Assert.Equal("K2T1", Encoding.ASCII.GetString(file, 0, 4));
-            int len = BitConverter.ToInt32(file, 4);
-            string header = Encoding.UTF8.GetString(file, 8, len);
-            var data = new byte[file.Length - 8 - len];
-            Array.Copy(file, 8 + len, data, 0, data.Length);
-            return (header, data);
+            var ms = new MemoryStream();
+            t.Save(ms, header);
+            return TrackReader.Read(ms.ToArray());
+        }
+
+        private static int Bits(float f)
+        {
+            return BitConverter.ToInt32(BitConverter.GetBytes(f), 0);
+        }
+
+        private static float FromBits(int b)
+        {
+            return BitConverter.ToSingle(BitConverter.GetBytes(b), 0);
         }
 
         [Fact]
@@ -28,13 +37,49 @@ namespace KK2Blender.Tests
                 t.Put("still", "x", new[] { 1f, 2f });
                 t.Put("moving", "x", (float)f);
             }
+            var r = Saved(t);
+            var still = r.Find("still");
+            Assert.True(still.Constant);
+            Assert.Equal(5, still.Count);
+            Assert.Equal(8, still.Size);
+            Assert.Equal(new[] { Bits(1), Bits(2), Bits(1), Bits(2) }, r.Bits(still).Take(4).ToArray());
+            var moving = r.Find("moving");
+            Assert.False(moving.Constant);
+            Assert.Equal(new[] { 0, 1, 2, 3, 4 }.Select(i => Bits(i)).ToArray(), r.Bits(moving));
+        }
+
+        [Fact]
+        public void TheFileStartsWithMagicVersionAndHeaderOffset()
+        {
+            var t = new TrackSet();
+            t.BeginFrame(0);
+            t.Put("a", "x", 1f);
+            var ms = new MemoryStream();
+            t.Save(ms, new JsonObject().Set("subject", "test"));
+            var bytes = ms.ToArray();
+            Assert.Equal("K2T2", Encoding.ASCII.GetString(bytes, 0, 4));
+            Assert.Equal(2, BitConverter.ToInt32(bytes, 4));
+            long at = BitConverter.ToInt64(bytes, 8);
+            string header = Encoding.UTF8.GetString(bytes, (int)at, bytes.Length - (int)at);
+            Assert.StartsWith("{\"subject\":\"test\",\"k2t_version\":2,\"frame_count\":1,", header);
+        }
+
+        [Fact]
+        public void AFileCutShortIsRejected()
+        {
+            var t = new TrackSet();
+            for (int f = 0; f < 10; f++)
+            {
+                t.BeginFrame(f);
+                t.Put("a", "x", new[] { f, -f, 0.5f * f });
+            }
             var ms = new MemoryStream();
             t.Save(ms);
-            var (header, data) = Split(ms.ToArray());
-            Assert.Contains("\"name\":\"still\",\"kind\":\"x\",\"width\":2,\"start\":0,\"count\":5,\"constant\":true,\"offset\":0", header);
-            Assert.Contains("\"name\":\"moving\",\"kind\":\"x\",\"width\":1,\"start\":0,\"count\":5,\"constant\":false,\"offset\":8", header);
-            Assert.Equal(8 + 5 * 4, data.Length);
-            Assert.Equal(4f, BitConverter.ToSingle(data, 8 + 16));
+            var bytes = ms.ToArray();
+            var unfinished = (byte[])bytes.Clone();
+            Array.Clear(unfinished, 8, 8);
+            Assert.Throws<InvalidDataException>(() => TrackReader.Read(unfinished));
+            Assert.ThrowsAny<Exception>(() => TrackReader.Read(bytes.Take(bytes.Length - 3).ToArray()));
         }
 
         [Fact]
@@ -98,6 +143,364 @@ namespace KK2Blender.Tests
         }
 
         [Fact]
+        public void ConstantChannelsNeverReachTheScratchFile()
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "k2t_still_" + Guid.NewGuid().ToString("N"));
+            var t = new TrackSet();
+            t.SpillTo(dir);
+            var wide = new float[20000];
+            wide[7] = 1.5f;
+            for (int f = 0; f < 500; f++)
+            {
+                t.BeginFrame(f);
+                t.Put("bone:still", "matrix", new float[] { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 });
+                t.Put("cloth:still", "vertices", wide);
+            }
+            Assert.Equal(0L, new FileInfo(Directory.GetFiles(dir)[0]).Length);
+            var r = Saved(t);
+            Assert.True(r.Find("cloth:still").Constant);
+            Assert.Equal(80000L, r.Find("cloth:still").Size);
+            t.Dispose();
+            Directory.Delete(dir, true);
+        }
+
+        [Fact]
+        public void ConstantMeansBitIdentical()
+        {
+            // 0.0 and -0.0 compare equal as floats but are different bits; so are NaNs with other payloads.
+            var t = new TrackSet();
+            for (int f = 0; f < 4; f++)
+            {
+                t.BeginFrame(f);
+                t.Put("zero", "x", f == 2 ? -0f : 0f);
+                t.Put("nan", "x", FromBits(f == 3 ? 0x7FC00001 : 0x7FC00000));
+                t.Put("same", "x", -0f);
+            }
+            var r = Saved(t);
+            Assert.False(r.Find("zero").Constant);
+            Assert.False(r.Find("nan").Constant);
+            Assert.True(r.Find("same").Constant);
+            Assert.Equal(new[] { 0, 0, unchecked((int)0x80000000), 0 }, r.Bits(r.Find("zero")));
+            Assert.Equal(new[] { 0x7FC00000, 0x7FC00000, 0x7FC00000, 0x7FC00001 }, r.Bits(r.Find("nan")));
+            Assert.Equal(Enumerable.Repeat(unchecked((int)0x80000000), 4).ToArray(), r.Bits(r.Find("same")));
+        }
+
+        /// <summary>Tricky floats: signed zeros, NaN payloads, infinities, subnormals, tiny steps, big jumps.</summary>
+        internal static float[] TrickyRecord(Random rng, int f, int width)
+        {
+            var r = new float[width];
+            for (int c = 0; c < width; c++)
+            {
+                switch ((c + f / 7) % 9)
+                {
+                    case 0: r[c] = (float)Math.Sin(f * 0.01 + c); break;
+                    case 1: r[c] = f % 5 == 0 ? -0f : 0f; break;
+                    case 2: r[c] = FromBits(0x7FC00000 | (f % 3)); break;
+                    case 3: r[c] = f % 2 == 0 ? float.PositiveInfinity : float.NegativeInfinity; break;
+                    case 4: r[c] = FromBits(1 + f % 4); break; // subnormal
+                    case 5: r[c] = (float)(rng.NextDouble() * 2e6 - 1e6); break;
+                    case 6: r[c] = 1f + f * 1e-7f; break;
+                    case 7: r[c] = FromBits(rng.Next()); break; // any bits at all
+                    default: r[c] = 0.25f; break;
+                }
+            }
+            return r;
+        }
+
+        [Fact]
+        public void EncodedChannelsDecodeToTheExactBits()
+        {
+            foreach (int width in new[] { 1, 3, 12, 37, 70000 })
+            {
+                var rng = new Random(width);
+                var expected = new List<int>();
+                var encoded = new TrackSet();
+                var plain = new TrackSet { Encode = false };
+                int frames = width > 1000 ? 9 : 400;
+                for (int f = 0; f < frames; f++)
+                {
+                    var rec = TrickyRecord(rng, f, width);
+                    expected.AddRange(rec.Select(Bits));
+                    encoded.BeginFrame(f);
+                    plain.BeginFrame(f);
+                    encoded.Put("c", "x", rec);
+                    plain.Put("c", "x", rec);
+                }
+                var re = Saved(encoded);
+                var rp = Saved(plain);
+                Assert.Equal("xor4", re.Find("c").Encoding);
+                Assert.Equal("raw", rp.Find("c").Encoding);
+                Assert.Equal(expected.ToArray(), re.Bits(re.Find("c")));
+                Assert.Equal(expected.ToArray(), rp.Bits(rp.Find("c")));
+            }
+        }
+
+        [Fact]
+        public void SmoothMotionEncodesSmaller()
+        {
+            var t = new TrackSet();
+            for (int f = 0; f < 900; f++)
+            {
+                t.BeginFrame(f);
+                // A bone swaying slowly, and one standing still half the time.
+                float a = (float)Math.Sin(f * 0.02);
+                t.Put("bone:sway", "matrix", new float[] { 1, 0, 0, a, 0, 1, 0, 1.2f, 0, 0, 1, 0.1f * a });
+                float b = f < 450 ? 0.5f : (float)Math.Cos(f * 0.03);
+                t.Put("bone:rest", "matrix", new float[] { b, 0, 0, 0, 0, 1, 0, 0, 0, 0, b, 0 });
+            }
+            var r = Saved(t);
+            long raw = 900L * 12 * 4;
+            Assert.True(r.Find("bone:sway").Size < raw * 0.6, "sway " + r.Find("bone:sway").Size);
+            Assert.True(r.Find("bone:rest").Size < raw * 0.35, "rest " + r.Find("bone:rest").Size);
+        }
+
+        [Fact]
+        public void IncompressibleChunksFallBackToRaw()
+        {
+            var t = new TrackSet();
+            var rng = new Random(3);
+            for (int f = 0; f < 300; f++)
+            {
+                t.BeginFrame(f);
+                var rec = new float[16];
+                for (int c = 0; c < 16; c++)
+                {
+                    rec[c] = FromBits(rng.Next() | 0x01010101);
+                }
+                t.Put("noise", "x", rec);
+            }
+            var r = Saved(t);
+            var ch = r.Find("noise");
+            Assert.Equal(300L * 16 * 4 + 8, ch.Size); // one chunk: 8 bytes of chunk header, then raw floats
+        }
+
+        /// <summary>Joins segment files the way the add-on does: frames before a channel first appears are
+        /// absent (null); frames of a later segment without the channel are padding (writer NaN).</summary>
+        internal static Dictionary<string, int?[]> Join(IList<TrackReader> segments, int total)
+        {
+            var result = new Dictionary<string, int?[]>();
+            int at = 0;
+            foreach (var s in segments)
+            {
+                foreach (var c in s.Channels)
+                {
+                    int?[] rows;
+                    if (!result.TryGetValue(c.Name, out rows))
+                    {
+                        rows = new int?[total * c.Width];
+                        result[c.Name] = rows;
+                    }
+                    var bits = s.Bits(c);
+                    for (int i = 0; i < bits.Length; i++)
+                    {
+                        rows[(at + c.Start) * c.Width + i] = bits[i];
+                    }
+                }
+                foreach (var kv in result)
+                {
+                    if (s.Find(kv.Key) == null)
+                    {
+                        int width = kv.Value.Length / total;
+                        bool started = false;
+                        for (int i = 0; i < at * width && !started; i++)
+                        {
+                            started = kv.Value[i].HasValue;
+                        }
+                        if (started)
+                        {
+                            for (int i = at * width; i < (at + s.FrameCount) * width; i++)
+                            {
+                                kv.Value[i] = TrackSet.PadBits;
+                            }
+                        }
+                    }
+                }
+                at += s.FrameCount;
+            }
+            return result;
+        }
+
+        internal static Dictionary<string, int?[]> Whole(TrackReader r)
+        {
+            var result = new Dictionary<string, int?[]>();
+            foreach (var c in r.Channels)
+            {
+                var rows = new int?[r.FrameCount * c.Width];
+                var bits = r.Bits(c);
+                for (int i = 0; i < bits.Length; i++)
+                {
+                    rows[c.Start * c.Width + i] = bits[i];
+                }
+                result[c.Name] = rows;
+            }
+            return result;
+        }
+
+        /// <summary>A scene to record: channels that start late, stop, come back, change width, stay still.</summary>
+        internal static void RecordFrame(TrackSet t, Random rng, int f)
+        {
+            t.Put("bone:a", "matrix", TrickyRecord(rng, f, 12));
+            t.Put("still", "x", new[] { 3f, -0f });
+            if (f >= 5)
+            {
+                t.Put("late", "x", new float[] { f, -f });
+            }
+            if (f < 9 || f >= 30)
+            {
+                t.Put("gone_and_back", "x", (float)f);
+            }
+            if (f < 4)
+            {
+                t.Put("early_only", "x", 1f);
+            }
+            if (f >= 17 && f < 19)
+            {
+                t.Put("blip", "x", FromBits(0x7FC00002));
+            }
+            // An outfit swap puts a mesh with another shape count at the same path.
+            int n = f < 12 ? 3 : 5;
+            string name = "shape:o_body";
+            int width;
+            if (t.WidthOf(name, out width) && width != n)
+            {
+                name += "@" + n;
+            }
+            var w = new float[n];
+            for (int i = 0; i < n; i++)
+            {
+                w[i] = (f * 7 + i) % 100;
+            }
+            t.Put(name, "weights", w);
+        }
+
+        [Fact]
+        public void SegmentsJoinToTheSameBitsAsOneFile()
+        {
+            const int total = 41;
+            foreach (int segment in new[] { 1, 4, 7, 40, 41 })
+            {
+                var whole = new TrackSet();
+                var parts = new TrackSet();
+                var rngA = new Random(9);
+                var rngB = new Random(9);
+                var files = new List<TrackReader>();
+                for (int f = 0; f < total; f++)
+                {
+                    whole.BeginFrame(f);
+                    RecordFrame(whole, rngA, f);
+                    parts.BeginFrame(f);
+                    RecordFrame(parts, rngB, f);
+                    if ((f + 1) % segment == 0 || f == total - 1)
+                    {
+                        var ms = new MemoryStream();
+                        parts.SaveSegment(ms, new JsonObject(), files.Count);
+                        files.Add(TrackReader.Read(ms.ToArray()));
+                    }
+                }
+                var expected = Whole(Saved(whole));
+                var joined = Join(files, total);
+                Assert.Equal(expected.Keys.OrderBy(k => k), joined.Keys.OrderBy(k => k));
+                foreach (var kv in expected)
+                {
+                    Assert.Equal(kv.Value, joined[kv.Key]);
+                }
+                Assert.Equal(0, Convert.ToInt32(((Dictionary<string, object>)files[0].Header["segment"])["first_frame"]));
+            }
+        }
+
+        [Fact]
+        public void AResumedRecordingContinuesTheSegments()
+        {
+            // Run 1 writes segments 0 and 1 (frames 0..19) then stops; run 2 knows their channels and
+            // starts at frame 20. The joined result equals one uninterrupted recording.
+            const int total = 35;
+            var rng = new Random(4);
+            var records = new List<Action<TrackSet>>();
+            var whole = new TrackSet();
+            var files = new List<TrackReader>();
+            var run1 = new TrackSet();
+            var rngWhole = new Random(4);
+            for (int f = 0; f < 20; f++)
+            {
+                run1.BeginFrame(f);
+                RecordFrame(run1, rng, f);
+                if ((f + 1) % 10 == 0)
+                {
+                    var ms = new MemoryStream();
+                    run1.SaveSegment(ms, new JsonObject(), files.Count);
+                    files.Add(TrackReader.Read(ms.ToArray()));
+                }
+            }
+            var run2 = new TrackSet();
+            foreach (var file in files)
+            {
+                foreach (var c in file.Channels)
+                {
+                    run2.Know(c.Name, c.Width);
+                }
+            }
+            run2.StartAt(20);
+            for (int f = 20; f < total; f++)
+            {
+                run2.BeginFrame(f);
+                RecordFrame(run2, rng, f);
+                if ((f + 1) % 10 == 0 || f == total - 1)
+                {
+                    var ms = new MemoryStream();
+                    run2.SaveSegment(ms, new JsonObject(), files.Count);
+                    files.Add(TrackReader.Read(ms.ToArray()));
+                }
+            }
+            for (int f = 0; f < total; f++)
+            {
+                whole.BeginFrame(f);
+                RecordFrame(whole, rngWhole, f);
+            }
+            var expected = Whole(Saved(whole));
+            var joined = Join(files, total);
+            Assert.Equal(expected.Keys.OrderBy(k => k), joined.Keys.OrderBy(k => k));
+            foreach (var kv in expected)
+            {
+                Assert.Equal(kv.Value, joined[kv.Key]);
+            }
+            Assert.Equal(20, Convert.ToInt32(((Dictionary<string, object>)files[2].Header["segment"])["first_frame"]));
+        }
+
+        [Fact]
+        public void AKnownWidthCantChange()
+        {
+            var t = new TrackSet();
+            t.Know("shape:x", 3);
+            t.StartAt(5);
+            t.BeginFrame(5);
+            Assert.Throws<InvalidOperationException>(() => t.Put("shape:x", "weights", new float[4]));
+            Assert.Throws<InvalidOperationException>(() => t.BeginFrame(7));
+        }
+
+        [Fact]
+        public void HeaderOnlyReadChecksTheFile()
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "k2t_hdr_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            var t = new TrackSet();
+            for (int f = 0; f < 50; f++)
+            {
+                t.BeginFrame(f);
+                t.Put("a", "x", new[] { f * 0.1f, 2f });
+            }
+            string path = Path.Combine(dir, "c00.s000.k2t");
+            t.SaveSegment(path, new JsonObject().Set("subject", "character"), 0);
+            Assert.False(File.Exists(path + ".part"));
+            var r = TrackReader.ReadHeader(path);
+            Assert.Equal(50, r.FrameCount);
+            Assert.Equal("character", r.Header["subject"]);
+            var bytes = File.ReadAllBytes(path);
+            File.WriteAllBytes(path, bytes.Take(20).ToArray());
+            Assert.ThrowsAny<Exception>(() => TrackReader.ReadHeader(path));
+            Directory.Delete(dir, true);
+        }
+
+        [Fact]
         public void TrailingFramesArePaddedOnSave()
         {
             var t = new TrackSet();
@@ -109,25 +512,31 @@ namespace KK2Blender.Tests
                     t.Put("gone", "x", (float)f);
                 }
             }
-            var ms = new MemoryStream();
-            t.Save(ms);
-            var (header, data) = Split(ms.ToArray());
-            Assert.Contains("\"count\":4", header);
-            Assert.True(float.IsNaN(BitConverter.ToSingle(data, 12)));
+            var r = Saved(t);
+            var c = r.Find("gone");
+            Assert.Equal(4, c.Count);
+            Assert.Equal(TrackSet.PadBits, r.Bits(c)[3]);
         }
 
         [Fact]
-        public void HeaderIsPaddedToFourBytes()
+        public void ReadsFormatOneFiles()
         {
-            var t = new TrackSet();
-            t.BeginFrame(0);
-            t.Put("a", "x", 1f);
-            for (int extra = 0; extra < 4; extra++)
+            // A format 1 file as 0.1.9 wrote it: magic, padded header length, header, raw floats.
+            string header = "{\"frame_count\":2,\"channels\":[{\"name\":\"a\",\"kind\":\"x\",\"width\":1,\"start\":0,\"count\":2,\"constant\":false,\"offset\":0}]}";
+            while (header.Length % 4 != 0)
             {
-                var ms = new MemoryStream();
-                t.Save(ms, new JsonObject().Set("pad", new string('p', extra)));
-                Assert.Equal(0, BitConverter.ToInt32(ms.ToArray(), 4) % 4);
+                header += " ";
             }
+            var ms = new MemoryStream();
+            var w = new BinaryWriter(ms);
+            w.Write(Encoding.ASCII.GetBytes("K2T1"));
+            w.Write((uint)header.Length);
+            w.Write(Encoding.ASCII.GetBytes(header));
+            w.Write(1.5f);
+            w.Write(-2f);
+            var r = TrackReader.Read(ms.ToArray());
+            Assert.Equal(1, r.Version);
+            Assert.Equal(new[] { Bits(1.5f), Bits(-2f) }, r.Bits(r.Find("a")));
         }
 
         [Fact]
@@ -197,6 +606,55 @@ namespace KK2Blender.Tests
                 }
             }
             t.Save(Path.Combine(dir, "sample.k2t"), new JsonObject().Set("subject", "test").Set("text", "ü \"quoted\""));
+
+            // Segments and one whole file of the same recording, plain and encoded, for tests/python
+            // to prove the add-on's reader restores the same bits from each.
+            string seg = Path.Combine(dir, "segments");
+            if (Directory.Exists(seg))
+            {
+                Directory.Delete(seg, true);
+            }
+            Directory.CreateDirectory(seg);
+            const int total = 41;
+            foreach (bool encode in new[] { false, true })
+            {
+                string tag = encode ? "xor4" : "raw";
+                var whole = new TrackSet { Encode = encode };
+                var parts = new TrackSet { Encode = encode };
+                var rngA = new Random(9);
+                var rngB = new Random(9);
+                int index = 0;
+                for (int f = 0; f < total; f++)
+                {
+                    whole.BeginFrame(f);
+                    RecordFrame(whole, rngA, f);
+                    parts.BeginFrame(f);
+                    RecordFrame(parts, rngB, f);
+                    if ((f + 1) % 7 == 0 || f == total - 1)
+                    {
+                        parts.SaveSegment(Path.Combine(seg, tag + ".s" + index.ToString("000") + ".k2t"),
+                            new JsonObject().Set("subject", "test").Set("renderers", new JsonObject().Set("r" + index, index)), index);
+                        index++;
+                    }
+                }
+                whole.Save(Path.Combine(seg, tag + ".whole.k2t"), new JsonObject().Set("subject", "test"));
+            }
+            // The exact bits of a tricky wide channel, for a byte-level check.
+            var rng = new Random(5);
+            var tricky = new TrackSet();
+            var expected = new MemoryStream();
+            for (int f = 0; f < 50; f++)
+            {
+                var rec = TrickyRecord(rng, f, 37);
+                foreach (var v in rec)
+                {
+                    expected.Write(BitConverter.GetBytes(v), 0, 4);
+                }
+                tricky.BeginFrame(f);
+                tricky.Put("tricky", "x", rec);
+            }
+            tricky.Save(Path.Combine(seg, "tricky.k2t"));
+            File.WriteAllBytes(Path.Combine(seg, "tricky.bin"), expected.ToArray());
         }
     }
 

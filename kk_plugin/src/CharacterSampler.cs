@@ -138,8 +138,8 @@ namespace KK2Blender
                     {
                         weights[i] = smr.GetBlendShapeWeight(i);
                     }
-                    Channel existing;
-                    if (tracks.TryGet("shape:" + path, out existing) && existing.Width != n)
+                    int existing;
+                    if (tracks.WidthOf("shape:" + path, out existing) && existing != n)
                     {
                         // A different mesh now sits at this path (an outfit swap); give it its own channel.
                         tracks.Put("shape:" + path + "@" + n, "weights", weights);
@@ -184,8 +184,8 @@ namespace KK2Blender
                     record[i * 3 + 2] = v[i].z;
                 }
                 string name = "cloth:" + paths.Name(cloth.transform);
-                Channel existing;
-                if (tracks.TryGet(name, out existing) && existing.Width != record.Length)
+                int existing;
+                if (tracks.WidthOf(name, out existing) && existing != record.Length)
                 {
                     name += "@" + v.Length;
                 }
