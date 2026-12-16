@@ -21,7 +21,7 @@ namespace KK2Blender
     {
         public const string Guid = "com.juwanhwang.kk2blender";
         public const string Name = "KK2Blender";
-        public const string Version = "0.1.9";
+        public const string Version = "0.1.10";
 
         internal static ManualLogSource Log;
         internal static Plugin Instance;
@@ -34,6 +34,11 @@ namespace KK2Blender
         internal ConfigEntry<bool> ExportAllOutfits;
         internal ConfigEntry<bool> ExportProps;
         internal ConfigEntry<bool> ExportMap;
+        internal ConfigEntry<bool> RecordClothVertices;
+        internal ConfigEntry<int> SegmentSeconds;
+        internal ConfigEntry<bool> ResumeUnfinished;
+        internal ConfigEntry<float> PreRollSeconds;
+        internal ConfigEntry<bool> CompressTracks;
         internal ConfigEntry<KeyboardShortcut> WindowKey;
 
         private ExportJob job;
@@ -63,9 +68,25 @@ namespace KK2Blender
                 "Write each Studio item's meshes and simple materials, so props come into Blender with their shape and colours.");
             ExportMap = Config.Bind("Export", "Export map", true,
                 "Write the loaded map's meshes, materials and baked lightmaps.");
+            RecordClothVertices = Config.Bind("Export", "Record Unity cloth vertices", true,
+                "Record every vertex of Unity Cloth (simulated skirts and capes) each frame, so Blender plays the game's cloth exactly. " +
+                "Off: much smaller exports; the cloth's settings are still exported, for the add-on's experimental Blender cloth simulation.");
+            SegmentSeconds = Config.Bind("Long exports", "Segment length", 30,
+                new ConfigDescription("The bake is written in pieces of this many seconds. Only the piece being recorded uses scratch space, " +
+                    "and an export that stops (disk full, crash) can continue from the last finished piece.",
+                    new AcceptableValueRange<int>(5, 600)));
+            ResumeUnfinished = Config.Bind("Long exports", "Resume unfinished exports", true,
+                "When an unfinished export of the same scene, length and settings is in the output folder, continue it instead of starting over " +
+                "(needs Timeline: without it Studio's animations can't be started from the middle).");
+            PreRollSeconds = Config.Bind("Long exports", "Resume pre-roll", 2f,
+                new ConfigDescription("When resuming, the scene plays this many seconds before the first missing frame without recording, " +
+                    "so hair, skirts and other physics are moving as they were.", new AcceptableValueRange<float>(0f, 30f)));
+            CompressTracks = Config.Bind("Long exports", "Lossless track compression", true,
+                "Store moving channels compactly (exact: the add-on restores every bit). Off: plain float32, larger files.");
             WindowKey = Config.Bind("General", "Window key", new KeyboardShortcut(KeyCode.E, KeyCode.LeftControl, KeyCode.LeftShift),
                 "Shows or hides the KK2Blender window.");
 
+            ScenePath.Install(Guid);
             window = new Window(this);
             StudioAPI.StudioLoadedChanged += (s, e) => AddToolbarButton();
         }

@@ -59,6 +59,43 @@ namespace KK2Blender
 
         private readonly Dictionary<Material, Layout> layouts = new Dictionary<Material, Layout>();
         private readonly JsonObject header = new JsonObject();
+        private readonly Dictionary<string, List<List<string>>> seededTextureNames = new Dictionary<string, List<List<string>>>();
+
+        /// <summary>
+        /// A resumed bake: the "materials" header of the segments already written. A texture slot's
+        /// record holds an index into its texture name list, so the lists continue from where they were.
+        /// </summary>
+        public void Restore(IDictionary<string, object> materials)
+        {
+            if (materials == null)
+            {
+                return;
+            }
+            foreach (var kv in materials)
+            {
+                var entry = kv.Value as IDictionary<string, object>;
+                var lists = entry != null && entry.ContainsKey("texture_names") ? entry["texture_names"] as List<object> : null;
+                if (lists == null)
+                {
+                    continue;
+                }
+                var names = new List<List<string>>();
+                foreach (var l in lists)
+                {
+                    var one = new List<string>();
+                    var src = l as List<object>;
+                    if (src != null)
+                    {
+                        foreach (var n in src)
+                        {
+                            one.Add(n as string ?? "");
+                        }
+                    }
+                    names.Add(one);
+                }
+                seededTextureNames[kv.Key] = names;
+            }
+        }
 
         public void Sample(TrackSet tracks, int frame, Renderer r, string path)
         {
@@ -84,6 +121,17 @@ namespace KK2Blender
                 if (layout.channel == null || layout.channel.Name != name)
                 {
                     layout.channel = tracks.Get(name, "material", layout.width);
+                    List<List<string>> seeded;
+                    if (seededTextureNames.TryGetValue(name, out seeded) && seeded.Count == layout.textureNames.Length)
+                    {
+                        for (int t = 0; t < seeded.Count; t++)
+                        {
+                            if (layout.textureNames[t].Count == 0)
+                            {
+                                layout.textureNames[t].AddRange(seeded[t]);
+                            }
+                        }
+                    }
                 }
                 var record = new float[layout.width];
                 int at = 0;

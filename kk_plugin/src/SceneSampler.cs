@@ -32,8 +32,9 @@ namespace KK2Blender
         private readonly List<OCIFolder> folders = new List<OCIFolder>();
         private readonly List<OCICamera> cameras = new List<OCICamera>();
         private readonly Dictionary<OCIItem, PathTable> itemBones = new Dictionary<OCIItem, PathTable>();
-        private readonly List<Light> lights = new List<Light>();
+        private readonly SortedDictionary<int, Light> lights = new SortedDictionary<int, Light>();
         private readonly Dictionary<Light, int> lightIds = new Dictionary<Light, int>();
+        private readonly StableIds lightNumbers = new StableIds();
         private readonly JsonObject lightInfo = new JsonObject();
         private readonly Dictionary<Light, OCILight> studioLights = new Dictionary<Light, OCILight>();
         private readonly float[] matrix = new float[12];
@@ -41,6 +42,23 @@ namespace KK2Blender
         private readonly Dictionary<OCIItem, Renderer[]> itemRenderers = new Dictionary<OCIItem, Renderer[]>();
         private readonly List<Renderer[]> mapRenderers = new List<Renderer[]>();
         private readonly MaterialSampler itemMaterials = new MaterialSampler();
+
+        // Particle systems on items and the map ("particles:..." channels) and the static settings of
+        // particles and item dynamic bones (header "particles", "dynamic_bones").
+        private sealed class Emitter
+        {
+            public string channel;
+            public ParticleSystem system;
+        }
+
+        private List<Emitter> emitters;
+        private readonly JsonObject particleInfo = new JsonObject();
+        private readonly JsonObject itemDynamicBones = new JsonObject();
+        private readonly HashSet<string> settingsWritten = new HashSet<string>();
+        private readonly Dictionary<int, string> particleTextures = new Dictionary<int, string>();
+
+        /// <summary>The export folder (particle textures go to particles/), set by ExportJob before the bake.</summary>
+        public string Folder { get; set; }
 
         /// <summary>The camera's look per frame ("effects"), set by ExportJob before the bake.</summary>
         public EffectsCapture Effects { get; set; }
@@ -132,6 +150,136 @@ namespace KK2Blender
             {
                 Audio.Sample(tracks);
             }
+            SampleParticles();
+        }
+
+        /// <summary>
+        /// "particles:item:&lt;key&gt;:&lt;path&gt;" and "particles:map:&lt;path&gt;": every particle system below a
+        /// Studio item or the map, per frame: world matrix, emitting (playing and emitting), live particle
+        /// count, shown. Its settings go to the header once ("particles").
+        /// </summary>
+        private void SampleParticles()
+        {
+            if (emitters == null)
+            {
+                FindEmitters();
+            }
+            foreach (var e in emitters)
+            {
+                var ps = e.system;
+                if (ps == null)
+                {
+                    continue;
+                }
+                var r = new float[15];
+                Space.Matrix(ps.transform.localToWorldMatrix, r, 0);
+                r[12] = ps.isPlaying && ps.isEmitting ? 1f : 0f;
+                r[13] = ps.particleCount;
+                r[14] = ps.gameObject.activeInHierarchy ? 1f : 0f;
+                tracks.Put(e.channel, "emitter", r);
+            }
+        }
+
+        private void FindEmitters()
+        {
+            emitters = new List<Emitter>();
+            foreach (var item in items)
+            {
+                if (item.objectItem == null)
+                {
+                    continue;
+                }
+                var root = item.objectItem.transform;
+                string prefix = "item:" + item.objectInfo.dicKey;
+                AddEmitters(root, "particles:" + prefix + ":", prefix);
+                PathTable bones;
+                if (item.dynamicBones != null && item.dynamicBones.Length > 0 && itemBones.TryGetValue(item, out bones))
+                {
+                    try
+                    {
+                        PhysicsCapture.DynamicBones(root, t => IsUnder(t, root) ? bones.Name(t) : "world:" + FullPath(t), itemDynamicBones, prefix + ":dynbone:");
+                    }
+                    catch (System.Exception ex)
+                    {
+                        Plugin.Log.LogWarning("Dynamic bone settings of " + prefix + " couldn't be read: " + ex.Message);
+                    }
+                }
+            }
+            var map = Map.Instance;
+            if (map != null && map.mapRoot != null)
+            {
+                AddEmitters(map.mapRoot.transform, "particles:map:", "map");
+            }
+        }
+
+        private void AddEmitters(Transform root, string prefix, string owner)
+        {
+            var seen = new Dictionary<string, int>();
+            foreach (var ps in root.GetComponentsInChildren<ParticleSystem>(true))
+            {
+                string path = Space.PathBelow(ps.transform, root);
+                int n;
+                seen.TryGetValue(path, out n);
+                seen[path] = n + 1;
+                string channel = prefix + path + (n > 0 ? "#" + (n + 1) : "");
+                emitters.Add(new Emitter { channel = channel, system = ps });
+                try
+                {
+                    var info = PhysicsCapture.Particles(ps, t => Space.PathBelow(t, root));
+                    info.Set("owner", owner);
+                    info.Set("texture_file", ParticleTexture(ps));
+                    particleInfo.Set(channel, info);
+                }
+                catch (System.Exception e)
+                {
+                    Plugin.Log.LogWarning("Particle settings of " + channel + " couldn't be read: " + e.Message);
+                }
+            }
+        }
+
+        /// <summary>The particle material's main texture as particles/tex_NNN.png (once per texture), or null.</summary>
+        private string ParticleTexture(ParticleSystem ps)
+        {
+            var r = ps.GetComponent<ParticleSystemRenderer>();
+            var mat = r != null ? r.sharedMaterial : null;
+            var tex = mat != null && mat.HasProperty("_MainTex") ? mat.mainTexture : null;
+            if (tex == null || Folder == null || tex.width <= 0 || tex.height <= 0)
+            {
+                return null;
+            }
+            string file;
+            if (particleTextures.TryGetValue(tex.GetInstanceID(), out file))
+            {
+                return file;
+            }
+            file = "particles/tex_" + particleTextures.Count.ToString("000") + ".png";
+            particleTextures[tex.GetInstanceID()] = file;
+            try
+            {
+                System.IO.Directory.CreateDirectory(System.IO.Path.Combine(Folder, "particles"));
+                var read = Character.TextureCapture.ReadBack(tex, tex.width, tex.height, false);
+                System.IO.File.WriteAllBytes(System.IO.Path.Combine(Folder, file), read.EncodeToPNG());
+                Object.DestroyImmediate(read);
+                return file;
+            }
+            catch (System.Exception e)
+            {
+                Plugin.Log.LogWarning("Particle texture " + tex.name + " couldn't be read: " + e.Message);
+                return null;
+            }
+        }
+
+        private JsonObject NewEntries(JsonObject all)
+        {
+            var o = new JsonObject();
+            foreach (System.Collections.DictionaryEntry kv in all)
+            {
+                if (settingsWritten.Add((string)kv.Key))
+                {
+                    o.Set((string)kv.Key, kv.Value);
+                }
+            }
+            return o;
         }
 
         private void SampleCamera()
@@ -346,15 +494,17 @@ namespace KK2Blender
             {
                 if (!lightIds.ContainsKey(l))
                 {
-                    int id = lights.Count;
-                    lights.Add(l);
+                    // A resumed bake gives a light the number the earlier segments gave it.
+                    int id = lightNumbers.Take(LightKey(l));
+                    lights[id] = l;
                     lightIds[l] = id;
-                    lightInfo.Add("light:" + id, DescribeLight(l));
+                    lightInfo.Set("light:" + id, DescribeLight(l));
                 }
             }
-            for (int i = 0; i < lights.Count; i++)
+            foreach (var kv in lights)
             {
-                var l = lights[i];
+                int i = kv.Key;
+                var l = kv.Value;
                 if (l == null)
                 {
                     continue;
@@ -370,6 +520,40 @@ namespace KK2Blender
                 r[18] = l.enabled && l.gameObject.activeInHierarchy ? 1f : 0f;
                 r[19] = l.shadows == LightShadows.None ? 0f : l.shadowStrength;
                 tracks.Put("light:" + i, "light", r);
+            }
+        }
+
+        private static string LightKey(Light l)
+        {
+            return FullPath(l.transform) + "|" + l.type.ToString().ToLowerInvariant() + "|" + l.name;
+        }
+
+        /// <summary>A resumed bake: the scene header of the segments already written (lights and item
+        /// materials keep their numbers and texture lists).</summary>
+        public void Restore(IDictionary<string, object> header)
+        {
+            if (header == null)
+            {
+                return;
+            }
+            var saved = header.ContainsKey("lights") ? header["lights"] as IDictionary<string, object> : null;
+            if (saved != null)
+            {
+                foreach (var kv in saved)
+                {
+                    int id;
+                    var info = kv.Value as IDictionary<string, object>;
+                    if (info == null || !kv.Key.StartsWith("light:") || !int.TryParse(kv.Key.Substring(6), out id))
+                    {
+                        continue;
+                    }
+                    lightInfo.Set(kv.Key, kv.Value);
+                    lightNumbers.Seed(info["path"] + "|" + info["type"] + "|" + info["name"], id);
+                }
+            }
+            if (header.ContainsKey("materials"))
+            {
+                itemMaterials.Restore(header["materials"] as IDictionary<string, object>);
             }
         }
 
@@ -456,7 +640,10 @@ namespace KK2Blender
                 .Set("audio_layout", AudioCapture.Layout)
                 .Set("audio", Audio != null ? Audio.Header() : new JsonObject())
                 .Set("materials", itemMaterials.Header())
-                .Set("lights", lightInfo);
+                .Set("lights", lightInfo)
+                .Set("emitter_layout", "matrix[12],emitting,particle_count,shown")
+                .Set("particles", NewEntries(particleInfo))
+                .Set("dynamic_bones", NewEntries(itemDynamicBones));
         }
     }
 }

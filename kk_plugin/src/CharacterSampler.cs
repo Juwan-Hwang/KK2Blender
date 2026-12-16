@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using KK2Blender.Format;
 using Studio;
@@ -43,6 +44,17 @@ namespace KK2Blender
         private readonly Dictionary<Renderer, Channel> shadowChannels = new Dictionary<Renderer, Channel>();
         private readonly MaterialSampler materials = new MaterialSampler();
         private readonly List<Cloth> clothBuffer = new List<Cloth>();
+
+        /// <summary>Record Unity Cloth vertex positions every frame ("cloth:&lt;path&gt;"). Their settings are
+        /// exported either way (header "cloth").</summary>
+        public bool RecordCloth = true;
+
+        // Static physics settings (PhysicsCapture), found as components appear; each header carries the
+        // entries found since the previous one (the add-on merges segment headers).
+        private readonly JsonObject clothSettings = new JsonObject();
+        private readonly JsonObject dynamicBones = new JsonObject();
+        private readonly HashSet<string> settingsWritten = new HashSet<string>();
+        private int lastPhysicsScan = -1;
 
         public CharacterSampler(OCIChar oci)
         {
@@ -165,6 +177,11 @@ namespace KK2Blender
         {
             clothBuffer.Clear();
             root.GetComponentsInChildren(false, clothBuffer);
+            ScanPhysics(frame);
+            if (!RecordCloth)
+            {
+                return;
+            }
             foreach (var cloth in clothBuffer)
             {
                 if (!cloth.enabled)
@@ -191,6 +208,78 @@ namespace KK2Blender
                 }
                 tracks.Get(name, "vertices", record.Length).Put(frame, record);
             }
+        }
+
+        /// <summary>
+        /// Reads the settings of Unity Cloth and dynamic bone components (PhysicsCapture) the first time each
+        /// is seen; looks again every second, since outfit and accessory changes create new ones.
+        /// </summary>
+        private void ScanPhysics(int frame)
+        {
+            if (lastPhysicsScan >= 0 && frame >= lastPhysicsScan && frame - lastPhysicsScan < 30)
+            {
+                return;
+            }
+            lastPhysicsScan = frame;
+            Func<Transform, string> name = Name;
+            foreach (var cloth in clothBuffer)
+            {
+                string key = "cloth:" + paths.Name(cloth.transform);
+                if (!clothSettings.Contains(key))
+                {
+                    try
+                    {
+                        clothSettings.Set(key, PhysicsCapture.Cloth(cloth, name));
+                    }
+                    catch (Exception e)
+                    {
+                        Plugin.Log.LogWarning("Cloth settings of " + key + " couldn't be read: " + e.Message);
+                        clothSettings.Set(key, null);
+                    }
+                }
+            }
+            var found = new JsonObject();
+            try
+            {
+                PhysicsCapture.DynamicBones(root, name, found, "dynbone:");
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogWarning("Dynamic bone settings couldn't be read: " + e.Message);
+            }
+            foreach (DictionaryEntry kv in found)
+            {
+                if (!dynamicBones.Contains(kv.Key))
+                {
+                    dynamicBones.Set((string)kv.Key, kv.Value);
+                }
+            }
+        }
+
+        /// <summary>A transform's bake name: its path below the character root, or "world:" and its full path outside.</summary>
+        private string Name(Transform t)
+        {
+            for (var p = t; p != null; p = p.parent)
+            {
+                if (p == root)
+                {
+                    return paths.Name(t);
+                }
+            }
+            return "world:" + Space.PathBelow(t, null);
+        }
+
+        private JsonObject NewEntries(JsonObject all)
+        {
+            var o = new JsonObject();
+            foreach (DictionaryEntry kv in all)
+            {
+                if (settingsWritten.Add((string)kv.Key))
+                {
+                    o.Set((string)kv.Key, kv.Value);
+                }
+            }
+            return o;
         }
 
         private JsonObject Describe(Renderer r)
@@ -438,6 +527,15 @@ namespace KK2Blender
             return list;
         }
 
+        /// <summary>A resumed bake: the header of this character's segments already written.</summary>
+        public void Restore(IDictionary<string, object> header)
+        {
+            if (header != null && header.ContainsKey("materials"))
+            {
+                materials.Restore(header["materials"] as IDictionary<string, object>);
+            }
+        }
+
         /// <summary>The track file header: what the channels mean, beyond their names.</summary>
         public JsonObject Header()
         {
@@ -452,7 +550,9 @@ namespace KK2Blender
                 .Set("renderers", renderers)
                 .Set("face", facePatterns)
                 .Set("eye_textures", eyeTextures)
-                .Set("materials", materials.Header());
+                .Set("materials", materials.Header())
+                .Set("cloth", NewEntries(clothSettings))
+                .Set("dynamic_bones", NewEntries(dynamicBones));
         }
     }
 }

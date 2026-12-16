@@ -49,6 +49,72 @@ namespace KK2Blender
         private readonly List<object> skies = new List<object>();
         private readonly Dictionary<string, int> imageOf = new Dictionary<string, int>();
         private readonly List<object> images = new List<object>();
+        // Stable keys of the LUTs and skyboxes (index order), so a resumed bake numbers them the same.
+        private readonly List<object> lutKeys = new List<object>();
+        private readonly List<object> skyKeys = new List<object>();
+        private readonly List<object> imageKeys = new List<object>();
+        private readonly Dictionary<string, int> lutByKey = new Dictionary<string, int>();
+        private readonly Dictionary<string, int> skyByKey = new Dictionary<string, int>();
+
+        private static string LutKey(Texture tex)
+        {
+            return tex.name + "|" + tex.width + "x" + tex.height;
+        }
+
+        private static string SkyKey(Material sky)
+        {
+            return sky.name + "|" + (sky.shader != null ? sky.shader.name : "");
+        }
+
+        /// <summary>For progress.json: the LUTs, skyboxes and pictures written so far, with their keys.</summary>
+        public JsonObject SaveState()
+        {
+            return new JsonObject()
+                .Set("luts", luts).Set("lut_keys", lutKeys)
+                .Set("skyboxes", skies).Set("sky_keys", skyKeys)
+                .Set("background_images", images).Set("image_keys", imageKeys)
+                .Set("notes", Notes);
+        }
+
+        public void Restore(IDictionary<string, object> state)
+        {
+            if (state == null)
+            {
+                return;
+            }
+            RestoreList(state, "luts", "lut_keys", luts, lutKeys, lutByKey);
+            RestoreList(state, "skyboxes", "sky_keys", skies, skyKeys, skyByKey);
+            RestoreList(state, "background_images", "image_keys", images, imageKeys, imageOf);
+            var notes = state.ContainsKey("notes") ? state["notes"] as List<object> : null;
+            if (notes != null)
+            {
+                foreach (var n in notes)
+                {
+                    Notes.Add(n as string);
+                }
+            }
+        }
+
+        private static void RestoreList(IDictionary<string, object> state, string listName, string keyName, List<object> list,
+            List<object> keys, Dictionary<string, int> byKey)
+        {
+            var src = state.ContainsKey(listName) ? state[listName] as List<object> : null;
+            var srcKeys = state.ContainsKey(keyName) ? state[keyName] as List<object> : null;
+            if (src == null || srcKeys == null || src.Count != srcKeys.Count)
+            {
+                return;
+            }
+            for (int i = 0; i < src.Count; i++)
+            {
+                list.Add(src[i]);
+                keys.Add(srcKeys[i]);
+                var k = srcKeys[i] as string;
+                if (k != null && !byKey.ContainsKey(k))
+                {
+                    byKey[k] = i;
+                }
+            }
+        }
         public readonly List<string> Notes = new List<string>();
 
         public EffectsCapture(string folder)
@@ -144,8 +210,16 @@ namespace KK2Blender
             {
                 return index;
             }
+            string key = LutKey(tex);
+            if (lutByKey.TryGetValue(key, out index))
+            {
+                lutOf[tex.GetInstanceID()] = index;
+                return index;
+            }
             index = luts.Count;
             lutOf[tex.GetInstanceID()] = index;
+            lutByKey[key] = index;
+            lutKeys.Add(key);
             string file = "luts/lut_" + index.ToString("000") + ".png";
             try
             {
@@ -216,8 +290,16 @@ namespace KK2Blender
             {
                 return index;
             }
+            string key = SkyKey(sky);
+            if (skyByKey.TryGetValue(key, out index))
+            {
+                skyOf[sky.GetInstanceID()] = index;
+                return index;
+            }
             index = skies.Count;
             skyOf[sky.GetInstanceID()] = index;
+            skyByKey[key] = index;
+            skyKeys.Add(key);
             string file = "background/sky_" + index.ToString("000") + ".png";
             try
             {
@@ -369,7 +451,7 @@ namespace KK2Blender
                 if (bg.visible && bg.image != null && bg.image.sprite != null && bg.image.sprite.texture != null)
                 {
                     var tex = bg.image.sprite.texture;
-                    return Image("map:" + tex.GetInstanceID(), () =>
+                    return Image("map:" + tex.name + "|" + tex.width + "x" + tex.height, () =>
                     {
                         var read = Character.TextureCapture.ReadBack(tex, tex.width, tex.height, false);
                         try
@@ -395,6 +477,7 @@ namespace KK2Blender
             }
             index = images.Count;
             imageOf[key] = index;
+            imageKeys.Add(key);
             string file = "background/image_" + index.ToString("000") + ".png";
             try
             {

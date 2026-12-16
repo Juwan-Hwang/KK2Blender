@@ -21,7 +21,7 @@ namespace KK2Blender
     /// </summary>
     internal sealed class ExportJob
     {
-        public const int FormatVersion = 1;
+        public const int FormatVersion = 2;
 
         private readonly Plugin plugin;
         private bool cancel;
@@ -107,6 +107,9 @@ namespace KK2Blender
             Status = "Failed: " + e.Message;
         }
 
+        // Below this much free space an export doesn't start at all.
+        private const long MinFreeBytes = 1L << 30;
+
         private IEnumerator Steps()
         {
             var studio = Singleton<Studio.Studio>.Instance;
@@ -117,21 +120,72 @@ namespace KK2Blender
             var objects = studio.dicObjectCtrl.Values.ToList();
             var characters = objects.OfType<OCIChar>().Where(c => c.charInfo != null).OrderBy(c => c.objectInfo.dicKey).ToList();
 
-            string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
-            Folder = Path.Combine(plugin.OutputRoot.Value, "kk2b_" + stamp);
+            int fps = plugin.Fps.Value;
+            bool useTimeline = TimelineLink.Available && TimelineLink.RealDuration > 0f;
+            float duration = useTimeline ? TimelineLink.RealDuration : plugin.FallbackSeconds.Value;
+            // Timeline wraps its time at its duration, so a clip that fills the whole Timeline ends
+            // one frame early (its last frame would show frame 0 again).
+            bool fillsTimeline = useTimeline && Mathf.Abs(TimelineLink.Duration - duration) < 0.5f / fps;
+            int frames = Mathf.Max(1, Mathf.RoundToInt(duration * fps) + (fillsTimeline ? 0 : 1));
+            int segmentFrames = Mathf.Max(1, plugin.SegmentSeconds.Value * fps);
+            int segmentCount = Segments.Count(frames, segmentFrames);
+
+            // An unfinished export of this scene, length and settings is continued (progress.json).
+            var key = ResumeKey(studio, objects, characters, frames, duration, useTimeline, fps, segmentFrames);
+            string keyHash = ExportProgress.Hash(key);
+            ExportProgress progress = null;
+            if (plugin.ResumeUnfinished.Value && useTimeline)
+            {
+                string found = ExportProgress.FindResumable(plugin.OutputRoot.Value, keyHash);
+                if (found != null)
+                {
+                    try
+                    {
+                        progress = ExportProgress.Load(Path.Combine(found, ExportProgress.FileName));
+                        Folder = found;
+                    }
+                    catch (Exception e)
+                    {
+                        Plugin.Log.LogWarning("Couldn't read the unfinished export in " + found + " (" + e.Message + "); starting a new one.");
+                        progress = null;
+                    }
+                }
+            }
+            bool resuming = progress != null;
+            if (!resuming)
+            {
+                string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
+                Folder = Path.Combine(plugin.OutputRoot.Value, "kk2b_" + stamp);
+                progress = new ExportProgress();
+                progress.KeyHash = keyHash;
+                progress["key"] = key;
+                progress["frames"] = frames;
+                progress["segment_frames"] = segmentFrames;
+                progress["started"] = DateTime.Now.ToString("s", CultureInfo.InvariantCulture);
+            }
             string cardsDir = Path.Combine(Folder, "cards");
             string tracksDir = Path.Combine(Folder, "tracks");
+            string progressPath = Path.Combine(Folder, ExportProgress.FileName);
             Directory.CreateDirectory(cardsDir);
             Directory.CreateDirectory(tracksDir);
-            Plugin.Log.LogInfo("Exporting to " + Folder);
+            Plugin.Log.LogInfo((resuming ? "Continuing the unfinished export in " : "Exporting to ") + Folder);
+
+            long free = DiskSpace.Free(Folder);
+            if (free >= 0 && free < MinFreeBytes)
+            {
+                throw new IOException("Only " + Segments.Size(free) + " free on the export drive; free up space (a long export with several characters can need many GB) and try again.");
+            }
+            progress.Save(progressPath);
 
             // 1. Cards.
             Status = "Saving character cards";
-            var charEntries = new List<object>();
+            var charEntries = new List<JsonObject>();
+            var ids = new List<string>();
             for (int i = 0; i < characters.Count; i++)
             {
                 var oci = characters[i];
                 string id = "c" + i.ToString("00", CultureInfo.InvariantCulture);
+                ids.Add(id);
                 string card = Path.Combine(cardsDir, id + ".png");
                 SaveCard(oci.charInfo, card);
                 charEntries.Add(Describe(oci, id));
@@ -141,9 +195,20 @@ namespace KK2Blender
             // The export's self-check (diagnostics.json/txt): characters, and the scene's section.
             var diagnostics = new Format.Bundle.Diagnostics { Exporter = Plugin.Name + " " + Plugin.Version };
 
-            // 1b. Props: each item's meshes and materials as a .glb.
+            // 1b. Props: each item's meshes and materials as a .glb (kept from the earlier run when resuming).
             var propFiles = new Dictionary<int, string>();
-            if (plugin.ExportProps.Value)
+            if (plugin.ExportProps.Value && progress.Has("props"))
+            {
+                foreach (var kv in (Dictionary<string, object>)progress["props"])
+                {
+                    propFiles[int.Parse(kv.Key, CultureInfo.InvariantCulture)] = (string)kv.Value;
+                }
+                foreach (var n in (List<object>)progress["prop_notes"])
+                {
+                    diagnostics.Scene.Add((string)n);
+                }
+            }
+            else if (plugin.ExportProps.Value)
             {
                 string propsDir = Path.Combine(Folder, "props");
                 Directory.CreateDirectory(propsDir);
@@ -177,12 +242,29 @@ namespace KK2Blender
                     Plugin.Log.LogWarning("Prop: " + w);
                 }
                 diagnostics.Scene.AddRange(exporter.ItemNotes);
+                var saved = new JsonObject();
+                foreach (var kv in propFiles)
+                {
+                    saved.Set(kv.Key.ToString(CultureInfo.InvariantCulture), kv.Value);
+                }
+                progress["props"] = saved;
+                progress["prop_notes"] = exporter.ItemNotes.Select(x => (object)x).ToList();
+                progress.Save(progressPath);
             }
 
-            // 1c. The map, as the game shows it now.
+            // 1c. The map, as the game shows it now (kept from the earlier run when resuming).
             List<object> mapParts = null;
             var mapGroups = new List<Transform>();
-            if (plugin.ExportMap.Value)
+            if (plugin.ExportMap.Value && progress.Has("map_parts"))
+            {
+                var restored = MapExporter.Restore((List<object>)progress["map_parts"]);
+                if (restored != null)
+                {
+                    mapParts = (List<object>)progress["map_parts"];
+                    mapGroups = restored;
+                }
+            }
+            if (plugin.ExportMap.Value && mapParts == null)
             {
                 Status = "Writing the map";
                 yield return null;
@@ -192,6 +274,8 @@ namespace KK2Blender
                 {
                     Plugin.Log.LogWarning("Map: " + w);
                 }
+                progress["map_parts"] = mapParts;
+                progress.Save(progressPath);
             }
 
             // 2. Static description (completed after the bake).
@@ -202,7 +286,7 @@ namespace KK2Blender
                 .Set("created", DateTime.Now.ToString("s", CultureInfo.InvariantCulture))
                 .Set("space", "unity: left-handed, +Y up, metres; matrices are 3x4 row-major")
                 .Set("screen", new object[] { Screen.width, Screen.height })
-                .Set("characters", charEntries)
+                .Set("characters", charEntries.Cast<object>().ToList())
                 .Set("items", objects.OfType<OCIItem>().Where(o => o.objectItem != null).OrderBy(o => o.objectInfo.dicKey).Select(o => (object)Describe(o, propFiles)).ToList())
                 .Set("folders", objects.OfType<OCIFolder>().OrderBy(o => o.objectInfo.dicKey).Select(o => (object)Describe(o)).ToList())
                 .Set("studio_lights", objects.OfType<OCILight>().OrderBy(o => o.objectInfo.dicKey).Select(o => (object)Describe(o)).ToList())
@@ -215,16 +299,23 @@ namespace KK2Blender
                 .Set("map", DescribeMap(studio, mapParts))
                 .Set("effects", DescribeEffects(studio.sceneInfo));
 
-            // 3. Bake.
-            var charSamplers = characters.Select(c => new CharacterSampler(c)).ToList();
+            // 3. Bake, in segments: each is written as soon as it is recorded, so only one segment
+            // uses scratch space, and an export that stops can continue from the last whole one.
+            var charSamplers = characters.Select(c => new CharacterSampler(c) { RecordCloth = plugin.RecordClothVertices.Value }).ToList();
             var sceneSampler = new SceneSampler(objects);
             sceneSampler.SetMapParts(mapGroups);
+            sceneSampler.Folder = Folder;
             var effects = new EffectsCapture(Folder);
             var audio = new AudioCapture(Folder);
             sceneSampler.Effects = effects;
             sceneSampler.Audio = audio;
             var time = new TrackSet();
-            // Long clips hold gigabytes of frames: record them to a scratch file, not memory.
+            var subjects = new List<string>(ids) { "scene", "time" };
+            var trackSets = charSamplers.Select(c => c.Tracks).Concat(new[] { sceneSampler.Tracks, time }).ToList();
+            foreach (var t in trackSets)
+            {
+                t.Encode = plugin.CompressTracks.Value;
+            }
             scratchDir = Path.Combine(Folder, ".scratch");
             foreach (var s in charSamplers)
             {
@@ -234,13 +325,72 @@ namespace KK2Blender
             spilling.AddRange(charSamplers.Select(c => c.Tracks));
             spilling.Add(sceneSampler.Tracks);
 
-            int fps = plugin.Fps.Value;
-            bool useTimeline = TimelineLink.Available && TimelineLink.RealDuration > 0f;
-            float duration = useTimeline ? TimelineLink.RealDuration : plugin.FallbackSeconds.Value;
-            // Timeline wraps its time at its duration, so a clip that fills the whole Timeline ends
-            // one frame early (its last frame would show frame 0 again).
-            bool fillsTimeline = useTimeline && Mathf.Abs(TimelineLink.Duration - duration) < 0.5f / fps;
-            int frames = Mathf.Max(1, Mathf.RoundToInt(duration * fps) + (fillsTimeline ? 0 : 1));
+            int done = 0;
+            float resumeTime = 0f;
+            if (resuming)
+            {
+                var notes = new List<string>();
+                done = Segments.Verify(tracksDir, subjects, frames, segmentFrames, progress.SegmentsDone, notes);
+                foreach (var n in notes)
+                {
+                    Plugin.Log.LogWarning(n);
+                }
+                if (done > 0)
+                {
+                    Status = "Reading the finished segments";
+                    yield return null;
+                    for (int k = 0; k < subjects.Count; k++)
+                    {
+                        var headers = new List<Dictionary<string, object>>();
+                        for (int i = 0; i < done; i++)
+                        {
+                            var r = TrackReader.ReadHeader(Path.Combine(tracksDir, Segments.FileName(subjects[k], i)));
+                            foreach (var c in r.Channels)
+                            {
+                                trackSets[k].Know(c.Name, c.Width);
+                            }
+                            headers.Add(r.Header);
+                        }
+                        var merged = TrackReader.MergeHeaders(headers);
+                        if (k < charSamplers.Count)
+                        {
+                            charSamplers[k].Restore(merged);
+                        }
+                        else if (subjects[k] == "scene")
+                        {
+                            sceneSampler.Restore(merged);
+                        }
+                    }
+                    audio.Restore(progress["audio"] as Dictionary<string, object>);
+                    effects.Restore(progress["effects"] as Dictionary<string, object>);
+                    var coordinates = progress["coordinates"] as Dictionary<string, object>;
+                    for (int i = 0; i < charSamplers.Count && coordinates != null; i++)
+                    {
+                        object list;
+                        if (coordinates.TryGetValue(ids[i], out list) && list is List<object>)
+                        {
+                            foreach (var c in (List<object>)list)
+                            {
+                                charSamplers[i].UsedCoordinates.Add(Convert.ToInt32(c, CultureInfo.InvariantCulture));
+                            }
+                        }
+                    }
+                }
+            }
+            int resumeFrame = done * segmentFrames;
+            int preRoll = Mathf.RoundToInt(plugin.PreRollSeconds.Value * fps);
+            int playFrom = Segments.PreRollStart(resumeFrame, preRoll);
+            if (resumeFrame > 0)
+            {
+                resumeTime = playFrom < resumeFrame
+                    ? FrameTime(tracksDir, playFrom, segmentFrames, fps)
+                    : FrameTime(tracksDir, resumeFrame - 1, segmentFrames, fps) + 1f / fps;
+                Plugin.Log.LogInfo("Resuming at frame " + resumeFrame + "/" + frames + " (" + done + " of " + segmentCount + " segments kept), playing from frame " + playFrom + " (" + resumeTime.ToString("0.000", CultureInfo.InvariantCulture) + " s) to let physics catch up");
+            }
+            foreach (var t in trackSets)
+            {
+                t.StartAt(resumeFrame);
+            }
 
             savedCaptureFramerate = Time.captureFramerate;
             touched = true;
@@ -252,7 +402,12 @@ namespace KK2Blender
                 TimelineLink.Stop();
             }
 
-            int settle = Mathf.RoundToInt(plugin.SettleSeconds.Value * fps);
+            // Every segment was already written (the earlier run stopped after the bake): nothing to play.
+            int settle = resumeFrame >= frames ? 0 : Mathf.RoundToInt(plugin.SettleSeconds.Value * fps);
+            if (resumeFrame >= frames)
+            {
+                playFrom = frames;
+            }
             for (int i = 0; i < settle; i++)
             {
                 if (cancel)
@@ -264,68 +419,118 @@ namespace KK2Blender
                 if (useTimeline)
                 {
                     // Keep animations that Timeline doesn't drive at their start, too.
-                    TimelineLink.Seek(0f);
+                    TimelineLink.Seek(resumeTime);
                 }
                 yield return new WaitForEndOfFrame();
             }
 
             var started = DateTime.Now;
-            for (int f = 0; f < frames; f++)
+            long writtenBefore = SegmentBytes(tracksDir, subjects, done);
+            for (int f = playFrom; f < frames; f++)
             {
-                if (f > 0)
-                {
-                    yield return new WaitForEndOfFrame();
-                }
-                else
-                {
-                    // Frame 0 is the settled state at time 0; the next frames follow Play.
-                    yield return new WaitForEndOfFrame();
-                }
+                // Frame playFrom is the settled state at its time; the next frames follow Play.
+                yield return new WaitForEndOfFrame();
                 if (cancel)
                 {
                     Status = "Cancelled";
                     yield break;
                 }
-                foreach (var s in charSamplers)
+                bool record = f >= resumeFrame;
+                if (record)
                 {
-                    s.Sample(f);
+                    foreach (var s in charSamplers)
+                    {
+                        s.Sample(f);
+                    }
+                    sceneSampler.Sample(f);
+                    time.BeginFrame(f);
+                    time.Put("time", "seconds", useTimeline ? TimelineLink.PlaybackTime : (float)f / fps);
                 }
-                sceneSampler.Sample(f);
-                time.BeginFrame(f);
-                time.Put("time", "seconds", useTimeline ? TimelineLink.PlaybackTime : (float)f / fps);
-                if (f == 0 && useTimeline)
+                if (f == playFrom && useTimeline)
                 {
                     TimelineLink.Play();
                 }
+                if (!record)
+                {
+                    Status = "Catching up physics before frame " + resumeFrame + ": " + (f - playFrom + 1) + "/" + (resumeFrame - playFrom);
+                    continue;
+                }
                 var elapsed = DateTime.Now - started;
-                double left = elapsed.TotalSeconds / (f + 1) * (frames - f - 1);
+                int recorded = f - resumeFrame + 1;
+                double left = elapsed.TotalSeconds / recorded * (frames - f - 1);
                 Status = "Recording frame " + (f + 1) + "/" + frames + ", about " + Math.Ceiling(left) + " s left";
+
+                if ((f + 1) % segmentFrames == 0 || f == frames - 1)
+                {
+                    int index = f / segmentFrames;
+                    Status = "Writing segment " + (index + 1) + "/" + segmentCount;
+                    for (int i = 0; i < charSamplers.Count; i++)
+                    {
+                        charSamplers[i].Tracks.SaveSegment(Path.Combine(tracksDir, Segments.FileName(ids[i], index)), charSamplers[i].Header(), index);
+                    }
+                    sceneSampler.Tracks.SaveSegment(Path.Combine(tracksDir, Segments.FileName("scene", index)), sceneSampler.Header(), index);
+                    time.SaveSegment(Path.Combine(tracksDir, Segments.FileName("time", index)), new JsonObject().Set("subject", "time"), index);
+                    progress.SegmentsDone = index + 1;
+                    var coords = new JsonObject();
+                    for (int i = 0; i < charSamplers.Count; i++)
+                    {
+                        coords.Set(ids[i], charSamplers[i].UsedCoordinates.OrderBy(x => x).Select(x => (object)x).ToList());
+                    }
+                    progress["coordinates"] = coords;
+                    progress["audio"] = audio.SaveState();
+                    progress["effects"] = effects.SaveState();
+                    progress.Save(progressPath);
+
+                    // Will the rest fit? Judged from what the segments so far took.
+                    int left2 = segmentCount - index - 1;
+                    if (left2 > 0)
+                    {
+                        long written = SegmentBytes(tracksDir, subjects, index + 1);
+                        long needed = Segments.EstimateRemaining(written - writtenBefore, index + 1 - done, left2);
+                        free = DiskSpace.Free(Folder);
+                        if (free >= 0 && needed > free)
+                        {
+                            Restore();
+                            if (useTimeline)
+                            {
+                                TimelineLink.Stop();
+                            }
+                            throw new IOException("Not enough disk space: the rest of the bake needs about " + Segments.Size(needed) +
+                                ", " + Segments.Size(free) + " is free. " + (index + 1) + " of " + segmentCount +
+                                " segments are saved; free up space and press Export All again to continue from " +
+                                ((index + 1) * segmentFrames / (float)fps).ToString("0", CultureInfo.InvariantCulture) + " s" +
+                                (plugin.RecordClothVertices.Value ? " (turning off \"Record Unity cloth vertices\" makes it much smaller, but starts over)." : "."));
+                        }
+                    }
+                }
             }
             if (useTimeline)
             {
                 TimelineLink.Stop();
             }
             Restore();
-
-            // 4. Files.
-            Status = "Writing tracks";
-            yield return null;
-            for (int i = 0; i < charSamplers.Count; i++)
-            {
-                string id = "c" + i.ToString("00", CultureInfo.InvariantCulture);
-                charSamplers[i].Tracks.Save(Path.Combine(tracksDir, id + ".k2t"), charSamplers[i].Header());
-            }
-            sceneSampler.Tracks.Save(Path.Combine(tracksDir, "scene.k2t"), sceneSampler.Header());
-            time.Save(Path.Combine(tracksDir, "time.k2t"), new JsonObject().Set("subject", "time"));
             DropScratch();
 
+            // 4. Files.
+            Status = "Writing the scene description";
+            yield return null;
+            var segmentList = new Func<string, List<object>>(subject =>
+                Enumerable.Range(0, segmentCount).Select(i => (object)("tracks/" + Segments.FileName(subject, i))).ToList());
+            for (int i = 0; i < charEntries.Count; i++)
+            {
+                charEntries[i].Set("tracks", segmentList(ids[i]));
+            }
             scene.Set("bake", new JsonObject()
                 .Set("fps", fps)
                 .Set("frame_count", frames)
                 .Set("duration", duration)
                 .Set("source", useTimeline ? "timeline" : "fixed_length")
                 .Set("settle_seconds", plugin.SettleSeconds.Value)
-                .Set("tracks", new JsonObject().Set("scene", "tracks/scene.k2t").Set("time", "tracks/time.k2t")));
+                .Set("segments", new JsonObject().Set("frames", segmentFrames).Set("count", segmentCount)
+                    .Set("resumed_at_frame", resumeFrame > 0 ? (object)resumeFrame : null)
+                    .Set("pre_roll_frames", resumeFrame > 0 ? (object)(resumeFrame - playFrom) : null))
+                .Set("cloth_vertices", plugin.RecordClothVertices.Value)
+                .Set("tracks", new JsonObject().Set("scene", segmentList("scene")).Set("time", segmentList("time"))));
 
             if (plugin.ExportCharacterMeshes.Value && characters.Count > 0)
             {
@@ -350,14 +555,95 @@ namespace KK2Blender
             diagnostics.Scene.AddRange(audio.Notes);
             diagnostics.Scene.AddRange(Format.Bundle.SceneChecks.Audio(audio.Describe()));
             diagnostics.Scene.AddRange(SceneNotes(studio.sceneInfo));
+            if (resumeFrame > 0)
+            {
+                diagnostics.Scene.Add("this export was continued from frame " + resumeFrame + " after an earlier run stopped; physics was played " +
+                    (resumeFrame - playFrom) + " frames before it to catch up (Studio animations that Timeline doesn't drive restart there)");
+            }
             scene.Set("warnings", diagnostics.Scene.Select(x => (object)x).ToList());
             Character.CharacterMeshExport.WriteDiagnostics(Folder, diagnostics);
             scene.Set("complete", true);
             File.WriteAllText(Path.Combine(Folder, "scene.json"), JsonWriter.Write(scene));
+            progress.Complete = true;
+            progress.Save(progressPath);
 
             Status = "Done: " + characters.Count + " character(s), " + frames + " frames" +
+                (resumeFrame > 0 ? " (continued from frame " + resumeFrame + ")" : "") +
                 (KkbpPending ? ". Start the main game once to export the character meshes." : ".");
             Plugin.Log.LogInfo(Status);
+        }
+
+        /// <summary>The Timeline time the earlier run recorded for a frame (its time track), else frame / fps.</summary>
+        private static float FrameTime(string tracksDir, int frame, int segmentFrames, int fps)
+        {
+            try
+            {
+                int index = frame / segmentFrames;
+                var r = TrackReader.Read(Path.Combine(tracksDir, Segments.FileName("time", index)));
+                var c = r.Find("time");
+                int row = c != null ? frame - index * segmentFrames - c.Start : -1;
+                if (c != null && row >= 0 && row < c.Count)
+                {
+                    var bits = r.Bits(c);
+                    float t = BitConverter.ToSingle(BitConverter.GetBytes(bits[row]), 0);
+                    if (!float.IsNaN(t))
+                    {
+                        return t;
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogWarning("Couldn't read the recorded time of frame " + frame + ": " + e.Message);
+            }
+            return (float)frame / fps;
+        }
+
+        private static long SegmentBytes(string tracksDir, IList<string> subjects, int segments)
+        {
+            long total = 0;
+            for (int i = 0; i < segments; i++)
+            {
+                foreach (var s in subjects)
+                {
+                    var f = new FileInfo(Path.Combine(tracksDir, Segments.FileName(s, i)));
+                    if (f.Exists)
+                    {
+                        total += f.Length;
+                    }
+                }
+            }
+            return total;
+        }
+
+        /// <summary>
+        /// What makes two exports the same, for resuming: the scene (its file when Studio loaded one, and
+        /// what is in it), the clip length and frame rate, and every setting that changes what is written.
+        /// </summary>
+        private JsonObject ResumeKey(Studio.Studio studio, List<ObjectCtrlInfo> objects, List<OCIChar> characters, int frames,
+            float duration, bool useTimeline, int fps, int segmentFrames)
+        {
+            var si = studio.sceneInfo;
+            return new JsonObject()
+                .Set("exporter", Plugin.Version)
+                .Set("scene_path", ScenePath.Current)
+                .Set("characters", characters.Select(c => (object)(c.objectInfo.dicKey + ":" + c.charInfo.chaFile.parameter.fullname)).ToList())
+                .Set("items", objects.OfType<OCIItem>().Where(o => o.itemInfo != null).OrderBy(o => o.objectInfo.dicKey)
+                    .Select(o => (object)(o.objectInfo.dicKey + ":" + o.itemInfo.group + "/" + o.itemInfo.category + "/" + o.itemInfo.no)).ToList())
+                .Set("objects", objects.Count)
+                .Set("map", si != null ? si.map : -1)
+                .Set("frames", frames)
+                .Set("duration", duration.ToString("R", CultureInfo.InvariantCulture))
+                .Set("timeline", useTimeline)
+                .Set("fps", fps)
+                .Set("settle", plugin.SettleSeconds.Value.ToString("R", CultureInfo.InvariantCulture))
+                .Set("segment_frames", segmentFrames)
+                .Set("props", plugin.ExportProps.Value)
+                .Set("map_export", plugin.ExportMap.Value)
+                .Set("meshes", plugin.ExportCharacterMeshes.Value)
+                .Set("all_outfits", plugin.ExportAllOutfits.Value)
+                .Set("cloth_vertices", plugin.RecordClothVertices.Value)
+                .Set("compress", plugin.CompressTracks.Value);
         }
 
         private static void SaveCard(ChaControl cha, string path)

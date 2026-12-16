@@ -29,6 +29,8 @@ namespace KK2Blender
         private readonly JsonObject sources = new JsonObject();
         private readonly Dictionary<int, int> clipOf = new Dictionary<int, int>();
         private readonly List<object> clips = new List<object>();
+        private readonly StableIds sourceIds = new StableIds();
+        private readonly Dictionary<string, int> clipByKey = new Dictionary<string, int>();
         public readonly List<string> Notes = new List<string>();
 
         public AudioCapture(string folder)
@@ -44,13 +46,20 @@ namespace KK2Blender
                 int id;
                 if (!sourceOf.TryGetValue(s, out id))
                 {
+                    string key = SourceKey(s);
+                    if (sourceIds.TryTakeSeeded(key, out id))
+                    {
+                        // A resumed bake: the source the earlier segments called audio:<id>.
+                        sourceOf[s] = id;
+                        continue;
+                    }
                     if (!s.isPlaying)
                     {
                         continue; // only sources that play at some point get a channel
                     }
-                    id = sourceOf.Count;
+                    id = sourceIds.Take(key);
                     sourceOf[s] = id;
-                    sources.Add("audio:" + id, new JsonObject()
+                    sources.Set("audio:" + id, new JsonObject()
                         .Set("name", s.name)
                         .Set("path", Space.PathBelow(s.transform, null))
                         .Set("mixer_group", s.outputAudioMixerGroup != null ? s.outputAudioMixerGroup.name : null));
@@ -76,6 +85,71 @@ namespace KK2Blender
                 r[7] = s.spatialBlend;
                 r[8] = Gain(s, listener);
                 tracks.Put("audio:" + kv.Value, "audio", r);
+            }
+            // Sources of the earlier segments that are gone now read as stopped, as a destroyed one does.
+            foreach (int id in sourceIds.Unclaimed())
+            {
+                tracks.Put("audio:" + id, "audio", new float[Width]);
+            }
+        }
+
+        private static string SourceKey(AudioSource s)
+        {
+            return Space.PathBelow(s.transform, null) + "|" + s.name;
+        }
+
+        private static string ClipKey(string name, float length, int frequency, int channels)
+        {
+            return name + "|" + length.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "|" + frequency + "|" + channels;
+        }
+
+        /// <summary>For progress.json: what a resumed bake needs to give sources and clips the same numbers.</summary>
+        public JsonObject SaveState()
+        {
+            return new JsonObject().Set("sources", sources).Set("clips", clips).Set("notes", Notes);
+        }
+
+        public void Restore(IDictionary<string, object> state)
+        {
+            if (state == null)
+            {
+                return;
+            }
+            var src = state.ContainsKey("sources") ? state["sources"] as IDictionary<string, object> : null;
+            if (src != null)
+            {
+                foreach (var kv in src)
+                {
+                    int id;
+                    var info = kv.Value as IDictionary<string, object>;
+                    if (info == null || !kv.Key.StartsWith("audio:") || !int.TryParse(kv.Key.Substring(6), out id))
+                    {
+                        continue;
+                    }
+                    sources.Set(kv.Key, kv.Value);
+                    sourceIds.Seed(info["path"] + "|" + info["name"], id);
+                }
+            }
+            var list = state.ContainsKey("clips") ? state["clips"] as List<object> : null;
+            if (list != null)
+            {
+                foreach (var c in list)
+                {
+                    var e = c as IDictionary<string, object>;
+                    if (e != null)
+                    {
+                        clipByKey[ClipKey(e["name"] as string, (float)Convert.ToDouble(e["length"]), Convert.ToInt32(e["frequency"]), Convert.ToInt32(e["channels"]))] = clips.Count;
+                    }
+                    clips.Add(c);
+                }
+            }
+            var notes = state.ContainsKey("notes") ? state["notes"] as List<object> : null;
+            if (notes != null)
+            {
+                foreach (var n in notes)
+                {
+                    Notes.Add(n as string);
+                }
             }
         }
 
@@ -110,6 +184,12 @@ namespace KK2Blender
             int index;
             if (clipOf.TryGetValue(clip.GetInstanceID(), out index))
             {
+                return index;
+            }
+            // A resumed bake: a clip the earlier segments already wrote.
+            if (clipByKey.TryGetValue(ClipKey(clip.name, clip.length, clip.frequency, clip.channels), out index))
+            {
+                clipOf[clip.GetInstanceID()] = index;
                 return index;
             }
             index = clips.Count;

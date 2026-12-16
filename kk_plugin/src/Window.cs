@@ -12,6 +12,7 @@ namespace KK2Blender
         private string fpsText;
         private string settleText;
         private string fallbackText;
+        private string segmentText;
 
         public Window(Plugin plugin)
         {
@@ -65,6 +66,12 @@ namespace KK2Blender
             plugin.ExportMap.Value = GUILayout.Toggle(plugin.ExportMap.Value, " Export map");
             plugin.ExportCharacterMeshes.Value = GUILayout.Toggle(plugin.ExportCharacterMeshes.Value, " Export character meshes");
             plugin.ExportAllOutfits.Value = GUILayout.Toggle(plugin.ExportAllOutfits.Value, " Export all outfits (not only the ones used)");
+            plugin.RecordClothVertices.Value = GUILayout.Toggle(plugin.RecordClothVertices.Value, " Record Unity cloth vertices (off: simulate cloth in Blender)");
+            plugin.ResumeUnfinished.Value = GUILayout.Toggle(plugin.ResumeUnfinished.Value, " Resume an unfinished export of this scene");
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Segment length (s)", GUILayout.Width(150));
+            plugin.SegmentSeconds.Value = IntField(ref segmentText, plugin.SegmentSeconds.Value, 5, 600);
+            GUILayout.EndHorizontal();
 
             GUI.enabled = true;
             GUILayout.Space(6);

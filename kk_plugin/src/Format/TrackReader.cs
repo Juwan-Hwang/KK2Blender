@@ -174,6 +174,43 @@ namespace KK2Blender.Format
             return h;
         }
 
+        /// <summary>
+        /// One header for several segments of a subject: later segments win, and dictionaries (renderers,
+        /// materials, lights, …, which grow as the bake sees new things) are merged key by key. The same rule
+        /// as the add-on's k2t.merge_headers.
+        /// </summary>
+        public static Dictionary<string, object> MergeHeaders(IEnumerable<Dictionary<string, object>> headers)
+        {
+            var output = new Dictionary<string, object>(StringComparer.Ordinal);
+            foreach (var h in headers)
+            {
+                foreach (var kv in h)
+                {
+                    if (kv.Key == "channels" || kv.Key == "segment" || kv.Key == "frame_count")
+                    {
+                        continue;
+                    }
+                    var dict = kv.Value as Dictionary<string, object>;
+                    object existing;
+                    Dictionary<string, object> before;
+                    if (dict != null && output.TryGetValue(kv.Key, out existing) && (before = existing as Dictionary<string, object>) != null)
+                    {
+                        var merged = new Dictionary<string, object>(before, StringComparer.Ordinal);
+                        foreach (var e in dict)
+                        {
+                            merged[e.Key] = e.Value;
+                        }
+                        output[kv.Key] = merged;
+                    }
+                    else
+                    {
+                        output[kv.Key] = kv.Value;
+                    }
+                }
+            }
+            return output;
+        }
+
         public ChannelInfo Find(string name)
         {
             foreach (var c in Channels)
