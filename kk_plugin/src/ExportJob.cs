@@ -321,6 +321,18 @@ namespace KK2Blender
                 t.Encode = plugin.CompressTracks.Value;
             }
             scratchDir = Path.Combine(Folder, ".scratch");
+            if (Directory.Exists(scratchDir))
+            {
+                // Left by an earlier run that stopped; its records are in no segment.
+                try
+                {
+                    Directory.Delete(scratchDir, true);
+                }
+                catch (IOException e)
+                {
+                    Plugin.Log.LogWarning("Couldn't remove the old scratch folder: " + e.Message);
+                }
+            }
             foreach (var s in charSamplers)
             {
                 s.Tracks.SpillTo(scratchDir);
