@@ -126,10 +126,19 @@ namespace KK2Blender
             return output;
         }
 
+        private static object Q(Quaternion q)
+        {
+            return new object[] { q.x, q.y, q.z, q.w };
+        }
+
         private static JsonObject Particle(Transform t, int parent, float damping, float elasticity, float stiffness, float inert, float radius,
-            Vector3 endOffset, Func<Transform, string> name)
+            Vector3 endOffset, Vector3 initPosition, Quaternion initRotation, Vector3 initScale, Func<Transform, string> name)
         {
             return new JsonObject()
+                .Set("init_local_position", V(initPosition))
+                .Set("init_local_rotation", Q(initRotation))
+                .Set("init_local_scale", V(initScale))
+                .Set("child_count", t != null ? t.childCount : 0)
                 .Set("transform", t != null ? name(t) : null)
                 .Set("parent", parent)
                 .Set("damping", damping)
@@ -147,7 +156,8 @@ namespace KK2Blender
             {
                 foreach (var p in d.m_Particles)
                 {
-                    particles.Add(Particle(p.m_Transform, p.m_ParentIndex, p.m_Damping, p.m_Elasticity, p.m_Stiffness, p.m_Inert, p.m_Radius, p.m_EndOffset, name));
+                    particles.Add(Particle(p.m_Transform, p.m_ParentIndex, p.m_Damping, p.m_Elasticity, p.m_Stiffness, p.m_Inert, p.m_Radius, p.m_EndOffset,
+                        p.m_InitLocalPosition, p.m_InitLocalRotation, p.m_Transform != null ? p.m_Transform.localScale : Vector3.one, name));
                 }
             }
             return new JsonObject()
@@ -172,7 +182,8 @@ namespace KK2Blender
             {
                 foreach (var p in d.m_Particles)
                 {
-                    particles.Add(Particle(p.m_Transform, p.m_ParentIndex, p.m_Damping, p.m_Elasticity, p.m_Stiffness, p.m_Inert, p.m_Radius, p.m_EndOffset, name));
+                    particles.Add(Particle(p.m_Transform, p.m_ParentIndex, p.m_Damping, p.m_Elasticity, p.m_Stiffness, p.m_Inert, p.m_Radius, p.m_EndOffset,
+                        p.m_InitLocalPosition, p.m_InitLocalRotation, p.m_Transform != null ? p.m_Transform.localScale : Vector3.one, name));
                 }
             }
             return new JsonObject()
@@ -197,7 +208,8 @@ namespace KK2Blender
             {
                 foreach (var p in d.Particles)
                 {
-                    particles.Add(Particle(p.Transform, p.ParentIndex, p.Damping, p.Elasticity, p.Stiffness, p.Inert, p.Radius, p.EndOffset, name));
+                    particles.Add(Particle(p.Transform, p.ParentIndex, p.Damping, p.Elasticity, p.Stiffness, p.Inert, p.Radius, p.EndOffset,
+                        p.InitLocalPosition, p.InitLocalRotation, p.InitLocalScale, name));
                 }
             }
             return new JsonObject()
@@ -216,28 +228,44 @@ namespace KK2Blender
                 .Set("particles", particles);
         }
 
-        /// <summary>Every dynamic bone component below a transform, keyed "dynbone:&lt;component path&gt;[#n]".</summary>
-        public static void DynamicBones(Transform root, Func<Transform, string> name, JsonObject into, string prefix)
+        /// <summary>
+        /// Every dynamic bone component below a transform, keyed "&lt;prefix&gt;&lt;component path&gt;[#n]"; components
+        /// whose key <paramref name="known"/> already has are skipped without being read again.
+        /// </summary>
+        public static void DynamicBones(Transform root, Func<Transform, string> name, JsonObject into, string prefix, Func<string, bool> known = null)
         {
             var seen = new Dictionary<string, int>();
-            Action<string, JsonObject> add = (path, info) =>
+            Func<Transform, string> key = t =>
             {
+                string path = name(t);
                 int n;
                 seen.TryGetValue(path, out n);
                 seen[path] = n + 1;
-                into.Set(prefix + path + (n > 0 ? "#" + (n + 1) : ""), info);
+                return prefix + path + (n > 0 ? "#" + (n + 1) : "");
             };
             foreach (var d in root.GetComponentsInChildren<DynamicBone>(true))
             {
-                add(name(d.transform), DynamicBone(d, name));
+                string k = key(d.transform);
+                if (known == null || !known(k))
+                {
+                    into.Set(k, DynamicBone(d, name));
+                }
             }
             foreach (var d in root.GetComponentsInChildren<DynamicBone_Ver01>(true))
             {
-                add(name(d.transform), DynamicBone(d, name));
+                string k = key(d.transform);
+                if (known == null || !known(k))
+                {
+                    into.Set(k, DynamicBone(d, name));
+                }
             }
             foreach (var d in root.GetComponentsInChildren<DynamicBone_Ver02>(true))
             {
-                add(name(d.transform), DynamicBone(d, name));
+                string k = key(d.transform);
+                if (known == null || !known(k))
+                {
+                    into.Set(k, DynamicBone(d, name));
+                }
             }
         }
 

@@ -169,6 +169,10 @@ namespace KK2Blender
             Directory.CreateDirectory(cardsDir);
             Directory.CreateDirectory(tracksDir);
             Plugin.Log.LogInfo((resuming ? "Continuing the unfinished export in " : "Exporting to ") + Folder);
+            if (resuming)
+            {
+                Status = "Continuing the unfinished export " + Path.GetFileName(Folder);
+            }
 
             long free = DiskSpace.Free(Folder);
             if (free >= 0 && free < MinFreeBytes)

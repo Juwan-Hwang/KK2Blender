@@ -238,21 +238,13 @@ namespace KK2Blender
                     }
                 }
             }
-            var found = new JsonObject();
             try
             {
-                PhysicsCapture.DynamicBones(root, name, found, "dynbone:");
+                PhysicsCapture.DynamicBones(root, name, dynamicBones, "dynbone:", k => dynamicBones.Contains(k));
             }
             catch (Exception e)
             {
                 Plugin.Log.LogWarning("Dynamic bone settings couldn't be read: " + e.Message);
-            }
-            foreach (DictionaryEntry kv in found)
-            {
-                if (!dynamicBones.Contains(kv.Key))
-                {
-                    dynamicBones.Set((string)kv.Key, kv.Value);
-                }
             }
         }
 
