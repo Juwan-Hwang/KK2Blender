@@ -19,6 +19,21 @@ def is_outline(mat) -> bool:
     return mat is not None and mat.get(OUTLINE) is not None
 
 
+def copies_of(materials) -> dict:
+    """KKBP's outline copies among `materials`, by the Id of the material each outlines. A material
+    hidden on some frames (the game didn't draw its mesh) must hide its outline copy with it: the copy
+    sits on the same mesh's Solidify shell, so on its own it would draw the hidden part as a black
+    silhouette."""
+    out: dict = {}
+    seen = set()
+    for mat in materials:
+        if mat is None or id(mat) in seen or not is_outline(mat):
+            continue
+        seen.add(id(mat))
+        out.setdefault(str(mat.get(OUTLINE)), []).append(mat)
+    return out
+
+
 def fix_render_method(materials) -> list:
     """Sets every BLENDED KKBP outline material in `materials` to DITHERED; returns their names."""
     fixed = []

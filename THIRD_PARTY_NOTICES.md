@@ -9,6 +9,10 @@ These projects were studied for their logic and approach:
 - rogerghi/kk-studio-to-blender-importer: Studio scene-card parsing, prop resolving
 - VideoExport (Joan6694): fixed-frame-rate capture and per-frame physics updates
 - Timeline (Joan6694): its public static API, called by reflection
+- xukmi/KKShadersPlus (MIT, Copyright (c) xukmi): how its shaders add Studio's point and spot lights
+  through Unity's vertex light slots (KKPVertexLights.cginc, the *VertFrag.cginc shading term). The
+  behaviour is re-implemented as our own Blender node group and Python (`vertex_lights.py`, add-on
+  0.1.15); no shader code is copied.
 
 KKBP (MIT, Copyright (c) 2026 KKBP developers) is used as an installed dependency: its exporter runs
 in the game and its importer in Blender. Its test bundle builder is used by this project's tests

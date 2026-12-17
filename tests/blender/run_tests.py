@@ -1256,6 +1256,108 @@ def test_endfield_face_occluder_wires_and_unwires():
     assert not any(n.name.startswith("EF ") for n in eye.node_tree.nodes)
 
 
+def test_vertex_light_group_matches_math():
+    """0.1.15: the xukmi point-light factor drawn by nodes equals vertex_lights.factor (Cycles, one quad
+    per case, each quad's centre at (i, 0, 0) facing +Z)."""
+    ef, sc = _ef_scene()
+    from kk2blender import vertex_lights as vl
+    purple = ((0.95, 0.22, 0.99), 25.0 / 34.379 ** 2)
+    white = ((0.9, 0.9, 0.9), 25.0 / 12.2 ** 2)
+    cases = [  # (lights [(pos relative to the quad centre, col, atten0)], main delta, custom ambient)
+        ([], (0.0, 0.0, 0.0), 0.39),
+        ([((0.0, 0.0, 1.0), *purple)], (0.0, 0.0, 0.0), 0.39),
+        ([((0.0, 0.0, -1.0), *purple)], (-0.07, -0.07, 0.0), 0.39),
+        ([((0.5, 0.0, 0.5), *purple), ((0.0, -0.3, 2.0), *white)], (0.0, 0.0, 0.0), 0.2),
+        ([((0.0, 0.0, 40.0), *purple)], (0.0, 0.0, 0.0), 0.39),
+        ([((1.0, 0.0, 0.25), *white)], (-0.2, -0.1, 0.0), 0.39),
+    ]
+    # the scene's slots are global, so each case gets its own copy of the group reading its own props
+    want = []
+    builders = []
+    for i, (lights, main, ca) in enumerate(cases):
+        centre = np.array([float(i), 0.0, 0.0])
+        want.append(vl.factor((0, 0, 1), centre, [(centre + np.array(p), c, k) for p, c, k in lights], main, ca))
+        for slot in range(vl.SLOTS):
+            p, c, k = lights[slot] if slot < len(lights) else ((0, 0, 0), (0, 0, 0), 1.0)
+            sc[f"case{i}_{vl.prop(slot, 'pos')}"] = list(centre + np.array(p))
+            sc[f"case{i}_{vl.prop(slot, 'col')}"] = list(c)
+            sc[f"case{i}_{vl.prop(slot, 'atten')}"] = float(k)
+        sc[f"case{i}_{vl.MAIN}"] = list(main)
+
+        def b(t, i=i, ca=ca):
+            g = vl._group().copy()
+            for nd in g.nodes:
+                if nd.bl_idname == "ShaderNodeAttribute":
+                    nd.attribute_name = f"case{i}_{nd.attribute_name}"
+            n = t.nodes.new("ShaderNodeGroup")
+            n.node_tree = g
+            n.inputs["Custom ambient"].default_value = ca
+            return n.outputs["Factor"]
+        builders.append(b)
+    got = _ef_grid(sc, builders)
+    want = np.array(want)
+    assert np.allclose(got, want, rtol=3e-3, atol=3e-3), (got, want)
+
+
+def test_vertex_lights_wire_into_xukmi_materials_only():
+    ef, sc = _ef_scene()
+    from kk2blender import vertex_lights as vl
+    mats = _ef_fake_kkbp_character(sc)
+    mats[0]["kkbp_id"] = "cloth_a"
+    ob = bpy.data.objects["body"]
+    plain = mats[0].copy()
+    plain["kkbp_id"] = "skin"
+    ob.data.materials.append(plain)
+    bundle = SimpleNamespace(materials=[
+        SimpleNamespace(id="cloth_a", shader="xukmi/MainItemPlus", floats={}, colors={"_CustomAmbient": [0.66, 0.66, 0.66, 1]}),
+        SimpleNamespace(id="skin", shader="Shader Forge/main_skin", floats={}, colors={})])
+    lines = []
+    assert vl.apply_character([ob], bundle, lines.append) == 1
+    t = mats[0].node_tree
+    sh = t.nodes["shader"]
+    for name in ("Light", "Dark"):
+        mix = sh.inputs[name].links[0].from_node
+        assert mix.name == f"{vl.NODE} {name}" and mix.blend_type == "MULTIPLY", mix.name
+        assert mix.inputs["A"].links[0].from_node.bl_idname == "ShaderNodeTexImage"
+        assert mix.inputs["B"].links[0].from_node.name == vl.NODE
+    assert sh.inputs["Light alpha"].links[0].from_node.bl_idname == "ShaderNodeTexImage"
+    assert abs(t.nodes[vl.NODE].inputs["Custom ambient"].default_value - 0.3936) < 1e-3
+    assert vl.NODE not in plain.node_tree.nodes and vl.NODE not in mats[1].node_tree.nodes
+    assert vl.apply_character([ob], bundle, lines.append) == 0  # again: nothing doubles
+
+
+def test_vertex_light_slots_keyed_from_the_bake():
+    reset()
+    from kk2blender import vertex_lights as vl
+    sc = bpy.context.scene
+    n = 4
+    rows = np.zeros((n, 20))
+    rows[:, [0, 5, 10]] = 1.0
+    rows[:, 3] = [0.0, 1.0, 2.0, 3.0]                    # Unity x: moving
+    rows[:, 12:15] = [0.936, 0.482, 0.952]
+    rows[:, 15], rows[:, 16], rows[:, 18] = 1.1, 34.0, 1.0
+    chara = np.zeros((n, 20))
+    chara[:, [0, 5, 10]] = 1.0
+    chara[:, 12:15], chara[:, 15], chara[:, 18] = [0.97, 0.97, 1.0], 1.0, 1.0
+    class Tracks(SimpleNamespace):
+        def __contains__(self, k):
+            return k in self.header["lights"]
+    tracks = Tracks(
+        header={"lights": {"light:0": {"type": "point", "owner": "studio_light", "name": "Point light"},
+                           "light:1": {"type": "directional", "owner": "other", "name": "Directional Chara",
+                                       "path": "StudioScene/Light Chara/Directional Chara"}}},
+        full=lambda name: rows if name == "light:0" else chara)
+    assert vl.key_scene(sc, tracks, 1, print) == 1
+    want_col = vl.srgb_to_linear([0.936, 0.482, 0.952]) * 1.1
+    for f in range(1, n + 1):
+        sc.frame_set(f)
+        pos = np.array(sc[vl.prop(0, "pos")])
+        assert abs(abs(pos).sum() - (f - 1)) < 1e-4, (f, pos)   # one unit along one axis per frame
+        assert np.allclose(sc[vl.prop(0, "col")], want_col, atol=1e-5)
+        assert np.allclose(sc[vl.prop(1, "col")], 0.0)
+    assert np.allclose(sc[vl.MAIN], vl.srgb_to_linear([0.97, 0.97, 1.0]) - 1.0, atol=1e-5)
+
+
 _WANT = [w for w in os.environ.get("KK2B_TESTS", "").split(",")] or [""]
 TESTS = [v for k, v in sorted(globals().items())
          if k.startswith("test_") and any(w in k for w in _WANT)]  # KK2B_TESTS: run a subset (comma-separated)

@@ -429,24 +429,33 @@ class CharacterBake:
         templates = sys.modules.get(pkg + ".templates")
         if templates is None:
             return
+        from . import outlines
         frames = _frames(self.n, self.frame_start)
-        done, unable = [], []
+        outline_copies = outlines.copies_of(m for o in self.ch.parts() if o.type == "MESH" for m in o.data.materials)
+        done, unable, shells = [], [], 0
         for mat, mask in hidden.items():
-            try:
-                socket = templates.param(mat, "hidden")
-            except Exception:
-                unable.append(mat.name)
-                continue
             values = mask.astype(np.float64)
-            if np.all(values == values[0]):
-                socket.default_value = float(values[0])
-            else:
-                anim.Curves(socket.id_data, f"{socket.id_data.name} hidden (KK2Blender)").curve(
-                    socket.path_from_id() + ".default_value", 0, frames, values, group="Visibility",
-                    interpolation="CONSTANT")
-            done.append(mat.name)
+            targets = [mat] + outline_copies.get(str(mat.get(ID)), [])
+            for target in targets:
+                try:
+                    socket = templates.param(target, "hidden")
+                except Exception:
+                    if target is mat:
+                        unable.append(mat.name)
+                    continue
+                if np.all(values == values[0]):
+                    socket.default_value = float(values[0])
+                else:
+                    anim.Curves(socket.id_data, f"{socket.id_data.name} hidden (KK2Blender)").curve(
+                        socket.path_from_id() + ".default_value", 0, frames, values, group="Visibility",
+                        interpolation="CONSTANT")
+                if target is mat:
+                    done.append(mat.name)
+                else:
+                    shells += 1
         if done:
-            self.log(f"hid {len(done)} materials while the game didn't draw their mesh: {', '.join(sorted(done)[:8])}")
+            self.log(f"hid {len(done)} materials while the game didn't draw their mesh: {', '.join(sorted(done)[:8])}"
+                     + (f" (and {shells} outline copies with them)" if shells else ""))
         if unable:
             self.log(f"materials the game hid but KKBP can't hide: {', '.join(sorted(unable)[:8])}")
 
@@ -477,7 +486,7 @@ class CharacterBake:
         plugin animated) on the KKBP materials that have a matching parameter. Values that never
         change are left as KKBP set them from the bundle."""
         import sys
-        from . import kkbp_link
+        from . import kkbp_link, look
         try:
             pkg = kkbp_link.api().__name__.rpartition(".")[0]
         except kkbp_link.KkbpMissing:
@@ -501,7 +510,7 @@ class CharacterBake:
                 continue
             ch_name = channels[0]
             meta = info[ch_name]
-            data = self.tracks.full(ch_name)
+            data = look.held_rows(self.tracks.full(ch_name))
             changing = ~np.all(np.isclose(data, data[:1], equal_nan=True), axis=0)
             if not changing.any():
                 continue
@@ -813,6 +822,11 @@ def apply(ch, bundle, tracks, frame_start, log, export_folder=None, toon_globals
         bake.apply_toon_globals(toon_globals or {})
     except Exception as e:  # a look match; never lose the character over it
         log(f"Studio's toon globals not applied: {e}")
+    try:
+        from . import vertex_lights
+        vertex_lights.apply_character(ch.parts(), bundle, log)
+    except Exception as e:  # a look match; never lose the character over it
+        log(f"Studio's point lights not wired: {e}")
     try:
         bake.apply_shadow_modes()
     except Exception as e:

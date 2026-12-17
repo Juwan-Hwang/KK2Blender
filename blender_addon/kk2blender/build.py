@@ -90,6 +90,11 @@ def import_scene(path, lighting_preset="soft", render_preset="final", import_cha
     effects_info = folder.scene.get("effects") or {}
     studio_lights = staging.build_lights(folder.scene_tracks, FRAME_START, stage, which=owners, factor=light_factor,
                                          shadows=effects_info.get("shadow", True) is not False)
+    try:
+        from . import vertex_lights
+        vertex_lights.key_scene(scene, folder.scene_tracks, FRAME_START, report.info)
+    except Exception as e:  # a look match; never lose the scene over it
+        report.warn(f"Studio lights for the xukmi shaders not keyed: {e}")
     look_channels = look.channels(folder.scene_tracks)
     toon_globals = look.toon_globals(look_channels, effects_info)
     staging.build_items(folder, FRAME_START, stage, log=report.info, toon_globals=toon_globals)

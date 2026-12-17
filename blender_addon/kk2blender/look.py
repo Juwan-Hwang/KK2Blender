@@ -44,6 +44,18 @@ def _fill_rows(t: np.ndarray) -> np.ndarray:
     return t[idx]
 
 
+def held_rows(data) -> np.ndarray:
+    """A per-frame channel with its gaps filled: the bake pads the frames a renderer wasn't drawn (hidden,
+    or not created yet) with NaN. Those frames hold the record before them (the first record before the
+    first one), so a gap isn't taken for a change and never reaches a key as NaN."""
+    data = np.asarray(data, dtype=np.float64)
+    if data.ndim != 2 or not np.isnan(data).any():
+        return data
+    masked = data.copy()
+    masked[np.isnan(data).any(axis=1)] = np.nan
+    return _fill_rows(masked)
+
+
 def get(ch: dict, name: str, default: float = np.nan) -> np.ndarray:
     n = len(next(iter(ch.values()))) if ch else 0
     v = ch.get(name) if ch else None

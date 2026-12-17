@@ -96,6 +96,11 @@ the other), EEVEE no longer paints one copy's clipped pixels over the other as a
 copies after the first are lifted a fraction of a millimetre apart. Re-import the scene to get it; no
 new export is needed.
 
+**Studio's lights and hidden hair parts** (add-on 0.1.15): Studio's point and spot lights now tint
+characters drawn with xukmi's shaders as in the game (a purple light gives purple-pink undersides), and a
+hair part the game hides no longer leaves its black outline behind across the face. Re-import the scene
+to get it; no new export is needed.
+
 ## Known gaps
 
 - Nothing here has run inside the game yet; the first in-game test is [docs/testing-plan.md](docs/testing-plan.md).

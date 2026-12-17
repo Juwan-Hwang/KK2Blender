@@ -94,6 +94,29 @@ drawn into the texture as well. One outline, KKBP's, results.
   ("KK2Blender coplanar lift", after the armature and cloth cache, before KKBP's outline shell). The
   export is unchanged; re-import to get it.
 
+- **Hidden hair parts' outlines** (add-on 0.1.15): a part the game doesn't draw (a hair piece a card
+  switches off, keyed per frame by the bake) is hidden through KKBP's `hidden` parameter, and now its
+  outline copy on KKBP's Solidify shell too (`outlines.copies_of`); before, the shell kept drawing the
+  part's silhouette in black (strands across the face and eye, a black triangle by the headphones).
+- **Studio's point and spot lights on xukmi shaders** (add-on 0.1.15, `vertex_lights.py`): xukmi's
+  shaders (`_DisablePointLights` off) add up to four of the scene's point lights through Unity's vertex
+  light slots: each light's colour times a ramp of its N.L, inside its range (Unity's attenuation only
+  gates it), is added to the main light before the shading term
+  `(main + vertex lights) * 0.6 + custom ambient`. KKBP's light/dark bake was rendered under a lone white
+  light, so the add-on multiplies both bakes of every xukmi material by
+  `1 + 0.6 (main - 1 + vertex lights) / (0.6 + custom ambient)`, drawn by the node group
+  "KK2Blender Studio lights (xukmi)". The lights reach it through scene properties (`kk2b_vl<i>_pos`,
+  `_col`, `_atten`, `kk2b_vl_main`) keyed per frame from the bake and read with View Layer Attribute
+  nodes. KK's own shaders take no point lights and are left alone. Spot lights are drawn as point lights
+  (as Unity does in a vertex slot). Re-import to get it; no new export is needed.
+- **Character light toon split** (built, off): KKBP's light/dark threshold is passed everywhere by the
+  lighting presets' world, so the dark bake rarely shows. `vertex_lights` can draw the game's split from
+  Studio's character light instead (`TOON_SPLIT`), but the recorded light direction lit the wrong side in
+  the audit scene (the game seems to aim it relative to the camera), so it stays off.
+- **Hidden frames are not material changes** (add-on 0.1.15): a renderer's hidden frames come as NaN in
+  the bake's material channels; they hold the last value (`look.held_rows`) instead of being reported as a
+  change no KKBP parameter can take.
+
 ## The export self-check
 
 Every export writes `diagnostics.json` and `diagnostics.txt` into the export folder and the summary to
