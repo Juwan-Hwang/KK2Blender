@@ -22,6 +22,7 @@ namespace KK2Blender
     /// <item>"light:&lt;n&gt;": every Unity light: world matrix, RGB, intensity, range, spot angle,
     /// enabled, shadow strength: 20 floats.</item>
     /// <item>"folder:&lt;key&gt;": a Studio folder's world matrix and visibility.</item>
+    /// <item>"folder:&lt;key&gt;:text": a Text Plugin text's visibility and colour (r, g, b, a).</item>
     /// <item>"map": the map root's world matrix and whether it shows.</item>
     /// </list>
     /// </summary>
@@ -30,6 +31,7 @@ namespace KK2Blender
         private readonly TrackSet tracks = new TrackSet();
         private readonly List<OCIItem> items = new List<OCIItem>();
         private readonly List<OCIFolder> folders = new List<OCIFolder>();
+        private readonly Dictionary<OCIFolder, TextMesh> folderTexts = new Dictionary<OCIFolder, TextMesh>();
         private readonly List<OCICamera> cameras = new List<OCICamera>();
         private readonly Dictionary<OCIItem, PathTable> itemBones = new Dictionary<OCIItem, PathTable>();
         private readonly SortedDictionary<int, Light> lights = new SortedDictionary<int, Light>();
@@ -484,6 +486,19 @@ namespace KK2Blender
                 Space.Matrix(folder.objectItem.transform.localToWorldMatrix, r, 0);
                 r[12] = folder.objectItem.activeInHierarchy ? 1f : 0f;
                 tracks.Put("folder:" + folder.objectInfo.dicKey, "matrix_vis", r);
+                // Text Plugin shows and hides the text itself (its folder's own object stays active).
+                TextMesh text;
+                if (!folderTexts.TryGetValue(folder, out text))
+                {
+                    text = TextExporter.Find(folder);
+                    folderTexts[folder] = text;
+                }
+                if (text != null)
+                {
+                    var tr = new float[5];
+                    TextExporter.Sample(text, tr);
+                    tracks.Put("folder:" + folder.objectInfo.dicKey + ":text", "vis_rgba", tr);
+                }
             }
         }
 

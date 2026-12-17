@@ -82,6 +82,14 @@ volumetric fog under *Blender enhancements*; and, experimental, Blender cloth, b
 skirts, chest) and particle effects instead of the recorded game result, switchable per garment or chain
 and back at any time from the panel. Details: [docs/bake-format.md](docs/bake-format.md#add-on-options-0112).
 
+**Colour grading and subtitles** (Studio 0.1.11, add-on 0.1.13): the camera's grading is rebuilt the way
+the game draws it, in the game's order: the post processing stack's grading (exposure, contrast,
+saturation, filter, channel mixer, Neutral tonemapper) baked into a LUT as the stack bakes it, then Amplify
+Color's linear-space pass (its encode, the LUT, its decode) instead of a gamma-space look-up, so strong
+contrast no longer crushes shadows to black or blows out highlights. Text Plugin subtitles are drawn
+with the game's own font at export and shown in Blender where and when the game shows them; exports from
+older Studio versions get the text in a Blender font, left hidden.
+
 ## Known gaps
 
 - Nothing here has run inside the game yet; the first in-game test is [docs/testing-plan.md](docs/testing-plan.md).

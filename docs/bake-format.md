@@ -17,6 +17,7 @@ kk2b_<yyyyMMdd_HHmmss>/
   background/       sky_NNN.png (the skybox, equirectangular) and the background pictures (0.1.8)
   audio/clip_NNN.*  every sound that plays during the clip, as WAV (or the outside-audio file as is) (0.1.8)
   particles/tex_NNN.png  textures of the particle systems on items and the map (0.1.10)
+  texts/text_NNN.png     each Text Plugin subtitle drawn once with the game's font: white coverage, straight alpha (0.1.11)
 ```
 
 Exporter 0.1.10 writes format 2: segmented tracks in track format 2. Add-on 0.1.12 reads formats 1
@@ -198,6 +199,7 @@ with `value`, `min`/`max` or `multiplier` and `curve` keys [time, value]), `star
 | `effects` (0.1.8) | 53 | the camera's look per frame, read from the components that draw it (so TwoLut, Timeline and plugins are in it); columns in header `effects_layout`: `ace_lut`, `ace_lut_blend` (index in scene.json `look.luts`, -1 none), `ace_blend`, `ace_exposure`; bloom, vignette, DOF, fog settings; `sun_shafts_on`, sun colour, threshold, viewport position (`sun_x/y/z`), intensity, blur and max radius; `shadow_on`; `ambient_shadow_r/g/b/a`; `line_width`, `line_color_a`; `ambient_r/g/b` (Unity's ambient); `map_sun`, `map_option`; `clear_flags` (Unity's: 1 skybox, 2 colour), `bg_r/g/b`, `bg_image` (index in `look.background_images`), `skybox` (index in `look.skyboxes`); `ao_on` |
 | `audio:<n>` (0.1.8) | 9 | one AudioSource that plays at some point: playing, clip (index in scene.json `audio.clips`), clip time (s), volume, pitch, loop, mute, spatial blend, gain at the listener; header `audio_layout`, `audio` (source name, path, mixer group). Game audio runs in real time while the bake runs slower: use when a clip starts, stops, restarts or changes, not the clip time |
 | `folder:<key>` | 13 | Studio folder world matrix, shown |
+| `folder:<key>:text` (0.1.11) | 5 | a Text Plugin text's TextMesh: shown (1/0; the plugin toggles the text, not its folder), colour drawn (r, g, b, a) |
 | `light:<n>` | 20 | world matrix, RGB, intensity, range, spot angle, enabled, shadow strength |
 | `map` | 13 | map root world matrix, shown |
 | `particles:item:<key>:<path>`, `particles:map:<path>` (0.1.10) | 15 | a particle system's world matrix, emitting (playing and emitting), live particle count, shown; header `emitter_layout`, settings in `particles` |
@@ -221,7 +223,7 @@ when the game's shader drew the item's patterns into the texture (unlit).
 | `screen` | Studio's window size, for the render aspect |
 | `characters` | id, Studio key, name, sex, parent, card, tracks, coordinate count, coordinate at export |
 | `items` | key, name, parent, track, group/category/no, colours, alpha, game asset (bundle, file) |
-| `folders`, `studio_lights` | Studio's own settings for those |
+| `folders`, `studio_lights` | Studio's own settings for those; a Text Plugin folder also has `text` (0.1.11): string, font, font size, character size, line spacing, style, anchor, alignment, colour, `local` (the TextMesh's matrix in the folder's space), `file` (`texts/text_NNN.png`, or null when it couldn't be drawn) and `rect` (what the picture covers, in the TextMesh's space) |
 | `map` | number, name, asset, option, sun (time of day), position, rotation, `parts` (each `map/part_NNN.glb` with its matrix relative to the map root) |
 | `studio_cameras` | key, name, parent, track of each camera object |
 | `saved_views` | Studio's saved camera views: index, matrix, fov, target distance |

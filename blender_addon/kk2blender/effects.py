@@ -1,8 +1,10 @@
 """Studio's scene effects in Blender: one compositor node group (Blender 5's scene.compositing_node_group)
 for fog, bloom, sun shafts, vignette and colour grading, plus the camera's depth of field and EEVEE
 settings. The Unity effects and Blender's don't share units, so most values are mapped to look alike
-rather than converted exactly; the colour grading is the exception: it samples the game's own LUTs the
-way Amplify Color does (look.lut_lookup is the reference it is tested against).
+rather than converted exactly; the colour grading is the exception: Amplify Color's pass is rebuilt
+from the game's compiled shader (its encode, the LUT sampling, its decode; look.amplify_grade is the
+reference) and PostProcessingEffect's grading is baked into a LUT as the post processing stack bakes
+it (look.pp_apply is the reference), in the game's order: the stack first, then Amplify.
 
 With an 0.1.8 export the values come from the camera's components per frame (look.py): the LUTs and
 their blend, the sun shafts' position and strength, keyed where they change. Older exports give
@@ -94,8 +96,24 @@ def _load_lut(path):
     return img
 
 
+def _lut_image(name: str, lut: np.ndarray):
+    """A float strip LUT (rows from the bottom: row = green) as a packed Non-Color image."""
+    size = lut.shape[0]
+    old = bpy.data.images.get(name)
+    if old is not None:
+        bpy.data.images.remove(old)
+    img = bpy.data.images.new(name, lut.shape[1], size, alpha=True, float_buffer=True)
+    img.colorspace_settings.name = "Non-Color"
+    px = np.ones((size, lut.shape[1], 4), dtype=np.float32)
+    px[..., :3] = lut[..., :3]
+    img.pixels.foreach_set(px.ravel())
+    img.pack()
+    return img
+
+
 def _lut_sampler(b: _Builder, r, g, bl, image, size: int, y: int):
-    """The colour of (r, g, b) (sRGB, 0..1) in a strip LUT: Amplify's Standard sampling."""
+    """The colour of (r, g, b) (0..1) in a strip LUT, sampled the way Amplify Color and the post
+    processing stack do: bilinear at texel centres within the two blue slices, mixed by blue."""
     n = float(size)
     z = b.math("MULTIPLY", bl, n - 1, y=y)
     low = b.math("FLOOR", z, y=y)
@@ -113,6 +131,9 @@ def _lut_sampler(b: _Builder, r, g, bl, image, size: int, y: int):
         vec.location = (b.x, y)
         b.links.new(u, vec.inputs[0])
         b.links.new(v, vec.inputs[1])
+        # Map UV multiplies its result by the UV's third component (a render's UV pass keeps its
+        # coverage there): 1, or every sample comes out transparent black.
+        vec.inputs[2].default_value = 1.0
         uv = b.nodes.new("CompositorNodeMapUV")
         uv.location = (b.x + 150, y)
         _set_enum(uv.inputs["Interpolation"], "Bilinear")
@@ -128,22 +149,55 @@ def _lut_sampler(b: _Builder, r, g, bl, image, size: int, y: int):
     return mix.outputs[2]
 
 
-def add_grading(b: _Builder, current, images: list, weights: np.ndarray, identity: np.ndarray):
-    """Weighted mix of the picture graded by each LUT and of the picture as it is (weights per frame,
-    summing to 1), done on sRGB values as Amplify does in KK's gamma space."""
-    if not images or not np.any(weights > 1e-6):
-        return current
-    to_srgb = b.nodes.new("CompositorNodeConvertColorSpace")
-    to_srgb.location = (b.x, 0)
-    to_srgb.from_color_space, to_srgb.to_color_space = "scene_linear", "sRGB"
-    b.links.new(current, to_srgb.inputs["Image"])
-    b.x += 200
+def _separate(b: _Builder, colour):
     sep = b.nodes.new("CompositorNodeSeparateColor")
     sep.location = (b.x, 0)
-    b.links.new(to_srgb.outputs["Image"], sep.inputs["Image"])
+    b.links.new(colour, sep.inputs["Image"])
     b.x += 200
-    r, g, bl = (b.math("MULTIPLY", sep.outputs[c], 1.0, clamp=True) for c in ("Red", "Green", "Blue"))
-    acc = to_srgb.outputs["Image"]
+    return [sep.outputs[c] for c in ("Red", "Green", "Blue")], sep.outputs["Alpha"]
+
+
+def _combine(b: _Builder, rgb, alpha=None):
+    comb = b.nodes.new("CompositorNodeCombineColor")
+    comb.location = (b.x, 0)
+    for socket, name in zip(rgb, ("Red", "Green", "Blue")):
+        b.links.new(socket, comb.inputs[name])
+    if alpha is not None:
+        b.links.new(alpha, comb.inputs["Alpha"])
+    b.x += 200
+    return comb.outputs["Image"]
+
+
+def _madd(b: _Builder, x, m, a, clamp=False, y=0):
+    n = b.nodes.new("ShaderNodeMath")
+    n.operation = "MULTIPLY_ADD"
+    n.use_clamp = clamp
+    n.location = (b.x, y)
+    for i, v in enumerate((x, m, a)):
+        if isinstance(v, (int, float)):
+            n.inputs[i].default_value = float(v)
+        else:
+            b.links.new(v, n.inputs[i])
+    return n.outputs[0]
+
+
+def add_grading(b: _Builder, current, images: list, weights: np.ndarray, identity: np.ndarray, exposure=None):
+    """Amplify Color's linear-space HDR pass: the colour (times the exposure) encoded with
+    1.055 x^(1/2.4) - 0.055, a weighted mix of its look-ups in each LUT and of itself (weights per
+    frame, summing to 1), decoded with Amplify's cubic (look.amplify_grade is the reference)."""
+    if not images or not np.any(weights > 1e-6):
+        return current
+    rgb, alpha = _separate(b, current)
+    exp_socket = None
+    if exposure is not None and np.any(np.abs(np.asarray(exposure) - 1.0) > 1e-6):
+        exp_socket = b.value(np.asarray(exposure, dtype=np.float64), y=-150)
+    enc = []
+    for i, c in enumerate(rgb):
+        x = b.math("MULTIPLY", c, exp_socket, y=-150 * i) if exp_socket is not None else c
+        x = b.math("MAXIMUM", x, 0.0, y=-150 * i)
+        enc.append(_madd(b, b.math("POWER", x, 1.0 / 2.4, y=-150 * i), 1.055, -0.055, clamp=True, y=-150 * i))
+    b.x += 400
+    acc = _combine(b, enc)
     running = np.asarray(identity, dtype=np.float64).copy()
     for i, image in enumerate(images):
         w = weights[:, i]
@@ -152,7 +206,7 @@ def add_grading(b: _Builder, current, images: list, weights: np.ndarray, identit
         running = running + w
         factor = np.where(running > 1e-9, w / np.maximum(running, 1e-9), 0.0)
         size = int(image.size[1]) if image.size[1] else 32
-        graded = _lut_sampler(b, r, g, bl, image, size, y=-400 * (i + 1))
+        graded = _lut_sampler(b, enc[0], enc[1], enc[2], image, size, y=-400 * (i + 1))
         b.x += 500
         mix = b.nodes.new("ShaderNodeMix")
         mix.data_type = "RGBA"
@@ -163,12 +217,47 @@ def add_grading(b: _Builder, current, images: list, weights: np.ndarray, identit
         b.key(mix.inputs[0], factor)
         acc = mix.outputs[2]
         b.x += 200
-    back = b.nodes.new("CompositorNodeConvertColorSpace")
-    back.location = (b.x, 0)
-    back.from_color_space, back.to_color_space = "sRGB", "scene_linear"
-    b.links.new(acc, back.inputs["Image"])
-    b.x += 250
-    return back.outputs["Image"]
+    graded, _ = _separate(b, acc)
+    dec = []
+    for i, c in enumerate(graded):
+        t = _madd(b, c, 0.305306011, 0.682171111, y=-150 * i)
+        dec.append(b.math("MULTIPLY", c, _madd(b, c, t, 0.012522878, y=-150 * i), y=-150 * i))
+    b.x += 400
+    return _combine(b, dec, alpha)
+
+
+def _logc_encode(b: _Builder, x, y=0):
+    cut, la, lb, lc, ld, le, lf = look._LOGC
+    lin = _madd(b, x, le, lf, y=y)
+    log = _madd(b, b.math("LOGARITHM", _madd(b, b.math("MAXIMUM", x, cut, y=y), la, lb, y=y), 10.0, y=y), lc, ld, y=y)
+    above = b.math("GREATER_THAN", x, cut, y=y)
+    return _madd(b, above, b.math("SUBTRACT", log, lin, y=y), lin, clamp=True, y=y)
+
+
+def _srgb_encode(b: _Builder, x, y=0):
+    x = b.math("MAXIMUM", x, 0.0, y=y)
+    lin = b.math("MULTIPLY", x, 12.92, y=y)
+    curve = _madd(b, b.math("POWER", x, 1.0 / 2.4, y=y), 1.055, -0.055, y=y)
+    above = b.math("GREATER_THAN", x, 0.0031308, y=y)
+    return _madd(b, above, b.math("SUBTRACT", curve, lin, y=y), lin, clamp=True, y=y)
+
+
+def add_pp_grading(b: _Builder, current, cg: dict):
+    """PostProcessingEffect's colour grading (the post processing stack's): post exposure, then the
+    grading baked into a LUT the way the stack bakes it (look.pp_lut; look.pp_apply is the reference)."""
+    lut, domain = look.pp_lut(cg)
+    image = _lut_image("KK2Blender PP grading", lut)
+    rgb, alpha = _separate(b, current)
+    scale = 2.0 ** float(cg.get("postExposure") or 0.0)
+    enc = []
+    for i, c in enumerate(rgb):
+        x = b.math("MULTIPLY", c, scale, y=-150 * i) if abs(scale - 1.0) > 1e-9 else c
+        enc.append(_logc_encode(b, x, y=-150 * i) if domain == "logc" else _srgb_encode(b, x, y=-150 * i))
+    b.x += 600
+    graded = _lut_sampler(b, enc[0], enc[1], enc[2], image, lut.shape[0], y=-600)
+    b.x += 500
+    out, _ = _separate(b, graded)
+    return _combine(b, out, alpha)
 
 
 def lut_images(folder_path, look_info: dict | None) -> list:
@@ -247,9 +336,21 @@ def apply(effects: dict | None, extra_bloom: float = 0.0, folder=None, frame_sta
             current = mix.outputs[2]
             b.x += 250
 
+    # The order is the game's: the post processing stack draws first (its command buffer runs before
+    # the camera's image effects): chromatic aberration, bloom, vignette, then its colour grading;
+    # then the image effects in component order (Studio's bloom, Amplify Color, sun shafts, vignette).
+    pc = pp.get("ChromaticAberration")
+    if pc:
+        lens = b.node("CompositorNodeLensdist")
+        lens.inputs["Dispersion"].default_value = min(max(float(pc.get("intensity") or 0.0), 0.0) * 0.05, 1.0)
+        links.new(current, lens.inputs["Image"])
+        current = lens.outputs["Image"]
+        b.x += 250
+
     strength = 0.0
     threshold = 1.0
     tint = None
+    pp_bloom = False
     if bloom:
         strength = max(float(bloom.get("intensity", 0.5)), 0.0) * 0.6
         threshold = float(bloom.get("threshold", 0.9))
@@ -260,9 +361,11 @@ def apply(effects: dict | None, extra_bloom: float = 0.0, folder=None, frame_sta
             strength, threshold = s, float(pb.get("threshold") or 1.0)
             c = pb.get("color")
             tint = list(c)[:3] if isinstance(c, list) else None
+            pp_bloom = True
     if strength <= 0 and extra_bloom > 0:
         strength, threshold = extra_bloom, 0.95
-    if strength > 0:
+
+    def add_bloom(current):
         glare = b.node("CompositorNodeGlare")
         _set_enum(glare.inputs["Type"], "Bloom", "BLOOM")
         glare.inputs["Threshold"].default_value = threshold
@@ -272,8 +375,50 @@ def apply(effects: dict | None, extra_bloom: float = 0.0, folder=None, frame_sta
         if bloom and "Size" in glare.inputs:
             glare.inputs["Size"].default_value = min(max(float(bloom.get("blur", 0.5)), 0.1), 1.0)
         links.new(current, glare.inputs["Image"])
-        current = glare.outputs["Image"]
         b.x += 250
+        return glare.outputs["Image"]
+
+    # One glare stands in for both blooms: where the stronger one draws (the stack's before its
+    # grading, Studio's after it).
+    if strength > 0 and pp_bloom:
+        current = add_bloom(current)
+
+    pv = pp.get("Vignette")
+    if pv:
+        mask = b.node("CompositorNodeEllipseMask", y=-250)
+        smooth = float(pv.get("smoothness") or 0.2)
+        mask.inputs["Size"].default_value = (max(1.4 - float(pv.get("intensity") or 0.45), 0.2),) * 2
+        blur = nodes.new("CompositorNodeBlur")
+        blur.location = (b.x + 150, -250)
+        blur.inputs["Size"].default_value = (300 * smooth, 300 * smooth)
+        links.new(mask.outputs["Mask"], blur.inputs["Image"])
+        inv = b.math("SUBTRACT", 1.0, blur.outputs["Image"], clamp=True, y=-250)
+        mix = nodes.new("ShaderNodeMix")
+        mix.data_type = "RGBA"
+        mix.location = (b.x + 300, 0)
+        links.new(inv, mix.inputs[0])
+        links.new(current, mix.inputs[6])
+        c = pv.get("color") if isinstance(pv.get("color"), list) else [0, 0, 0, 1]
+        mix.inputs[7].default_value = (*look.srgb_to_linear(c[:3]), 1.0)
+        current = mix.outputs[2]
+        b.x += 450
+
+    if cg and look.pp_grading_mode(cg) != "EXTERNAL":
+        current = add_pp_grading(b, current, cg)
+        if pp_lut is not None and look.pp_grading_mode(cg) == "LDR":
+            n = len(look.get(ch, "ace_lut")) if ch is not None else scene.frame_end - scene.frame_start + 1
+            w = np.zeros((n, len(images)))
+            w[:, pp_lut[0]] = pp_lut[1]
+            current = add_grading(b, current, images, w, np.full(n, 1.0 - pp_lut[1]))
+
+    if strength > 0 and not pp_bloom:
+        current = add_bloom(current)
+
+    if weights is not None:
+        # Amplify multiplies by its exposure only in its HDR passes (an HDR camera).
+        ace = (look_info or {}).get("ace_component") or {}
+        exposure = look.get(ch, "ace_exposure", 1.0) if ch is not None and ace.get("hdr", True) else None
+        current = add_grading(b, current, images, weights, identity, exposure=exposure)
 
     if beams is not None:
         # SunShafts: radial blur of the bright parts from the sun's screen point (look.sun_beams).
@@ -311,70 +456,6 @@ def apply(effects: dict | None, extra_bloom: float = 0.0, folder=None, frame_sta
         links.new(blur.outputs["Image"], mix.inputs[7])
         current = mix.outputs[2]
         b.x += 450
-
-    pv = pp.get("Vignette")
-    if pv:
-        mask = b.node("CompositorNodeEllipseMask", y=-250)
-        smooth = float(pv.get("smoothness") or 0.2)
-        mask.inputs["Size"].default_value = (max(1.4 - float(pv.get("intensity") or 0.45), 0.2),) * 2
-        blur = nodes.new("CompositorNodeBlur")
-        blur.location = (b.x + 150, -250)
-        blur.inputs["Size"].default_value = (300 * smooth, 300 * smooth)
-        links.new(mask.outputs["Mask"], blur.inputs["Image"])
-        inv = b.math("SUBTRACT", 1.0, blur.outputs["Image"], clamp=True, y=-250)
-        mix = nodes.new("ShaderNodeMix")
-        mix.data_type = "RGBA"
-        mix.location = (b.x + 300, 0)
-        links.new(inv, mix.inputs[0])
-        links.new(current, mix.inputs[6])
-        c = pv.get("color") if isinstance(pv.get("color"), list) else [0, 0, 0, 1]
-        mix.inputs[7].default_value = (*look.srgb_to_linear(c[:3]), 1.0)
-        current = mix.outputs[2]
-        b.x += 450
-
-    pc = pp.get("ChromaticAberration")
-    if pc:
-        lens = b.node("CompositorNodeLensdist")
-        lens.inputs["Dispersion"].default_value = min(max(float(pc.get("intensity") or 0.0), 0.0) * 0.05, 1.0)
-        links.new(current, lens.inputs["Image"])
-        current = lens.outputs["Image"]
-        b.x += 250
-
-    if weights is not None:
-        current = add_grading(b, current, images, weights, identity)
-    if cg:
-        # PostProcessingEffect's colour grading: filter, saturation and contrast (their -100..100 sliders).
-        sat = float(cg.get("saturation") or 0.0)
-        con = float(cg.get("contrast") or 0.0)
-        filt = cg.get("colorFilter")
-        if isinstance(filt, list) and any(abs(float(v) - 1.0) > 1e-3 for v in filt[:3]):
-            mix = b.node("ShaderNodeMix")
-            mix.data_type, mix.blend_type = "RGBA", "MULTIPLY"
-            mix.inputs[0].default_value = 1.0
-            links.new(current, mix.inputs[6])
-            mix.inputs[7].default_value = (*look.srgb_to_linear(filt[:3]), 1.0)
-            current = mix.outputs[2]
-            b.x += 200
-        if abs(sat) > 1e-3:
-            hs = b.node("CompositorNodeHueSat")
-            hs.inputs["Saturation"].default_value = max(1.0 + sat / 100.0, 0.0)
-            links.new(current, hs.inputs["Image"])
-            current = hs.outputs["Image"]
-            b.x += 200
-        if abs(con) > 1e-3:
-            bc = b.node("CompositorNodeBrightContrast")
-            bc.inputs["Contrast"].default_value = con
-            links.new(current, bc.inputs["Image"])
-            current = bc.outputs["Image"]
-            b.x += 200
-        if pp_lut is not None:
-            n = len(look.get(ch, "ace_lut")) if ch is not None else scene.frame_end - scene.frame_start + 1
-            w = np.zeros((n, len(images)))
-            w[:, pp_lut[0]] = pp_lut[1]
-            current = add_grading(b, current, images, w, np.full(n, 1.0 - pp_lut[1]))
-        exp = float(cg.get("postExposure") or 0.0)
-        if abs(exp) > 1e-4:
-            scene.view_settings.exposure += exp
 
     out.location = (b.x + 200, 0)
     links.new(current, out.inputs[0])

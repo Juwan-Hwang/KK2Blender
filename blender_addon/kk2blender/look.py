@@ -106,6 +106,177 @@ def lut_lookup(rgb: np.ndarray, lut: np.ndarray) -> np.ndarray:
     return a * (1 - frac[..., None]) + c * frac[..., None]
 
 
+def amplify_encode(rgb_linear, exposure=1.0) -> np.ndarray:
+    """What Amplify Color's linear-space HDR pass looks the LUT up with: the colour times the exposure,
+    then 1.055 x^(1/2.4) - 0.055 (a pure power, no linear toe), saturated."""
+    x = np.clip(np.asarray(rgb_linear, dtype=np.float64) * exposure, 0.0, None)
+    return np.clip(1.055 * np.power(x, 1.0 / 2.4) - 0.055, 0.0, 1.0)
+
+
+def amplify_decode(c) -> np.ndarray:
+    """Amplify's way back to linear after the LUT: the cubic x (x (0.305306011 x + 0.682171111) +
+    0.012522878)."""
+    c = np.asarray(c, dtype=np.float64)
+    return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878)
+
+
+def amplify_grade(rgb_linear, lut, exposure=1.0) -> np.ndarray:
+    """Reference for the compositor's Amplify grading: linear colours through a strip LUT (rows from
+    the bottom: row = green) as the game's linear HDR pass draws them."""
+    return amplify_decode(lut_lookup(amplify_encode(rgb_linear, exposure), lut))
+
+
+# --- Post Processing Stack v2 colour grading ----------------------------------------------------------
+# The grading PostProcessingEffect's volume asks for, written from the published formulas of the
+# stack's HDR path (ACES working spaces, log contrast, neutral tonemapper) and baked, as the stack
+# itself does, into a LUT addressed in ARRI LogC.
+
+_LOGC = (0.011361, 5.555556, 0.047996, 0.244161, 0.386036, 5.301883, 0.092819)  # cut a b c d e f
+ACESCC_MIDGRAY = 0.4135884
+_SRGB_TO_AP0 = np.array([[0.4397010, 0.3829780, 0.1773350],
+                         [0.0897923, 0.8134230, 0.0967616],
+                         [0.0175440, 0.1115440, 0.8707040]])
+_AP0_TO_AP1 = np.array([[1.4514393161, -0.2365107469, -0.2149285693],
+                        [-0.0765537734, 1.1762296998, -0.0996759264],
+                        [0.0083161484, -0.0060324498, 0.9977163014]])
+_AP1_TO_SRGB = np.array([[1.70505, -0.62179, -0.08326],
+                         [-0.13026, 1.14080, -0.01055],
+                         [-0.02400, -0.12897, 1.15297]])
+_AP1_Y = np.array([0.2722287168, 0.6740817658, 0.0536895174])
+_REC709_Y = np.array([0.2126729, 0.7151522, 0.0721750])
+PP_HDR_LUT_SIZE = 33
+PP_LDR_LUT_SIZE = 32
+
+
+def logc_encode(x) -> np.ndarray:
+    cut, a, b, c, d, e, f = _LOGC
+    x = np.asarray(x, dtype=np.float64)
+    return np.where(x > cut, c * np.log10(np.maximum(a * x + b, 1e-12)) + d, e * x + f)
+
+
+def logc_decode(t) -> np.ndarray:
+    cut, a, b, c, d, e, f = _LOGC
+    t = np.asarray(t, dtype=np.float64)
+    return np.where(t > e * cut + f, (np.power(10.0, (t - d) / c) - b) / a, (t - f) / e)
+
+
+def _aces_to_acescc(x):
+    x = np.asarray(x, dtype=np.float64)
+    tiny = 2.0 ** -16
+    return np.where(x <= 0.0, (np.log2(tiny) + 9.72) / 17.52,
+                    np.where(x < 2.0 ** -15, (np.log2(tiny + np.maximum(x, 0.0) * 0.5) + 9.72) / 17.52,
+                             (np.log2(np.maximum(x, 1e-30)) + 9.72) / 17.52))
+
+
+def _acescc_to_aces(x):
+    x = np.asarray(x, dtype=np.float64)
+    top = (np.log2(65504.0) + 9.72) / 17.52
+    return np.where(x < -0.3013698630, (np.power(2.0, x * 17.52 - 9.72) - 2.0 ** -16) * 2.0,
+                    np.where(x < top, np.power(2.0, x * 17.52 - 9.72), 65504.0))
+
+
+def neutral_tonemap(x) -> np.ndarray:
+    """The stack's Neutral tonemapper (a filmic curve white-scaled at 5.3)."""
+    a, b, c, d, e, f = 0.2, 0.29, 0.24, 0.272, 0.02, 0.3
+
+    def curve(v):
+        return ((v * (a * v + c * b) + d * e) / (v * (a * v + b) + d * f)) - e / f
+    scale = 1.0 / curve(5.3)
+    return curve(np.asarray(x, dtype=np.float64) * scale) * scale
+
+
+def _mixer(cg: dict) -> np.ndarray | None:
+    """The channel mixer as a matrix (rows: output red, green, blue), None when it's the identity."""
+    m = np.eye(3)
+    for r, o in enumerate(("Red", "Green", "Blue")):
+        for c, i in enumerate(("Red", "Green", "Blue")):
+            v = cg.get(f"mixer{o}Out{i}In")
+            if v is not None:
+                m[r, c] = float(v) / 100.0
+    return None if np.allclose(m, np.eye(3)) else m
+
+
+def _filter(cg: dict) -> np.ndarray:
+    # ColorGradingRenderer hands the colour to the baker as it is (no gamma conversion).
+    f = cg.get("colorFilter")
+    if isinstance(f, (list, tuple)) and len(f) >= 3:
+        return np.asarray(f[:3], dtype=np.float64)
+    return np.ones(3)
+
+
+def pp_grading_mode(cg: dict) -> str:
+    mode = str(cg.get("gradingMode", "HighDefinitionRange"))
+    return "LDR" if mode in ("LowDefinitionRange", "0") else ("EXTERNAL" if mode in ("External", "2") else "HDR")
+
+
+def pp_tonemapper(cg: dict) -> str:
+    t = str(cg.get("tonemapper", "None"))
+    return {"0": "None", "1": "Neutral", "2": "ACES", "3": "Custom"}.get(t, t)
+
+
+def pp_grade(rgb_linear, cg: dict) -> np.ndarray:
+    """The stack's colour grading of linear colours (..., 3), before its LUT quantisation: HDR mode
+    contrast in ACEScc around mid grey, then colour filter, channel mixer and saturation in ACEScg, then
+    the tonemapper (Neutral or none); LDR mode brightness, linear contrast around 0.5^2.2, filter, mixer
+    and saturation in linear sRGB, saturated. Post exposure is not part of it (the stack multiplies before the LUT)."""
+    rgb = np.asarray(rgb_linear, dtype=np.float64)
+    sat = float(cg.get("saturation") or 0.0) / 100.0 + 1.0
+    con = float(cg.get("contrast") or 0.0) / 100.0 + 1.0
+    filt = _filter(cg)
+    mix = _mixer(cg)
+    if pp_grading_mode(cg) == "LDR":
+        c = rgb * ((float(cg.get("brightness") or 0.0) + 100.0) / 100.0)
+        mid = 0.5 ** 2.2  # LDR contrast is linear, around this grey
+        c = np.maximum((c - mid) * con + mid, 0.0)
+        c = c * filt
+        if mix is not None:
+            c = c @ mix.T
+        c = np.maximum(c, 0.0)
+        y = (c @ _REC709_Y)[..., None]
+        return np.clip(y + sat * (c - y), 0.0, 1.0)
+    aces = rgb @ _SRGB_TO_AP0.T
+    cc = (_aces_to_acescc(aces) - ACESCC_MIDGRAY) * con + ACESCC_MIDGRAY
+    cg_lin = _acescc_to_aces(cc) @ _AP0_TO_AP1.T
+    cg_lin = cg_lin * filt
+    if mix is not None:
+        cg_lin = cg_lin @ mix.T
+    cg_lin = np.maximum(cg_lin, 0.0)
+    y = (cg_lin @ _AP1_Y)[..., None]
+    cg_lin = y + sat * (cg_lin - y)
+    out = cg_lin @ _AP1_TO_SRGB.T
+    if pp_tonemapper(cg) == "Neutral":
+        out = neutral_tonemap(out)
+    return np.maximum(out, 0.0)
+
+
+def pp_lut(cg: dict) -> tuple[np.ndarray, str]:
+    """(LUT, domain): the stack's grading baked into a strip LUT (rows from the bottom: row = green),
+    addressed in LogC for HDR mode (as the stack's own 33^3 LUT) or in sRGB-encoded linear 0..1 for
+    LDR mode (domain "logc" or "srgb")."""
+    mode = pp_grading_mode(cg)
+    size = PP_HDR_LUT_SIZE if mode != "LDR" else PP_LDR_LUT_SIZE
+    t = np.arange(size, dtype=np.float64) / (size - 1)
+    b, g, r = np.meshgrid(t, t, t, indexing="ij")
+    grid = np.stack([r, g, b], axis=-1)  # [b][g][r]
+    lin = logc_decode(grid) if mode != "LDR" else srgb_to_linear(grid)
+    graded = pp_grade(lin, cg)
+    lut = np.transpose(graded, (1, 0, 2, 3)).reshape(size, size * size, 3)  # [g][b*size + r]
+    return lut, ("logc" if mode != "LDR" else "srgb")
+
+
+def pp_apply(rgb_linear, cg: dict) -> np.ndarray:
+    """Reference for the compositor's stack grading: post exposure, then the baked LUT."""
+    lut, domain = pp_lut(cg)
+    x = np.asarray(rgb_linear, dtype=np.float64) * 2.0 ** float(cg.get("postExposure") or 0.0)
+    coords = np.clip(logc_encode(x), 0, 1) if domain == "logc" else np.clip(linear_to_srgb(x), 0, 1)
+    return lut_lookup(coords, lut)
+
+
+def linear_to_srgb(c):
+    c = np.clip(np.asarray(c, dtype=np.float64), 0, None)
+    return np.where(c <= 0.0031308, c * 12.92, 1.055 * np.power(c, 1 / 2.4) - 0.055)
+
+
 # --- sun shafts -----------------------------------------------------------------------------------
 
 def sun_beams(ch: dict) -> dict | None:
@@ -244,6 +415,12 @@ def post_processing(look: dict | None) -> tuple[dict, list[str]]:
     for key in ("temperature", "tint", "hueShift"):
         if abs(float(cg.get(key) or 0)) > 1e-3:
             notes.append(f"PostProcessingEffect's colour grading {key} isn't reproduced")
-    if cg and str(cg.get("tonemapper", "None")) not in ("None", "0"):
-        notes.append(f"PostProcessingEffect's {cg.get('tonemapper')} tonemapper isn't reproduced")
+    if cg and pp_tonemapper(cg) not in ("None", "Neutral"):
+        notes.append(f"PostProcessingEffect's {pp_tonemapper(cg)} tonemapper isn't reproduced")
+    if cg and pp_grading_mode(cg) == "EXTERNAL":
+        notes.append("PostProcessingEffect's external LUT grading isn't reproduced")
+    for key in ("lift", "gamma", "gain"):
+        v = cg.get(key)
+        if isinstance(v, (list, tuple)) and len(v) >= 4 and not np.allclose(v[:4], [1, 1, 1, 0]):
+            notes.append(f"PostProcessingEffect's colour grading {key} isn't reproduced")
     return on, notes

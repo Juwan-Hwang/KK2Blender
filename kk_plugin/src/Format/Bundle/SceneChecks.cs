@@ -39,10 +39,6 @@ namespace KK2Blender.Format.Bundle
             {
                 w.Add("Amplify Color's mask (texture or depth) is not reproduced; the LUT grades the whole picture");
             }
-            if (linearColorSpace)
-            {
-                w.Add("the game renders in linear colour space; the LUT grading assumes gamma space");
-            }
             return w;
         }
 
@@ -82,7 +78,9 @@ namespace KK2Blender.Format.Bundle
             new KeyValuePair<string, string>("studioscenesettings",
                 "Studio Scene Settings: the camera's clip planes are captured; Map Masking (a camera layer trick) is not reproduced"),
             new KeyValuePair<string, string>("postprocessingeffect",
-                "PostProcessingEffect: its volumes are exported as they were at export; bloom, vignette, depth of field, colour grading (exposure, contrast, saturation, filter, LUT), ambient occlusion, motion blur and chromatic aberration are mirrored, the rest is warned by the add-on"),
+                "PostProcessingEffect: its volumes are exported as they were at export; its colour grading is rebuilt as the post processing stack bakes it (exposure, contrast, saturation, filter, channel mixer, Neutral tonemapper), and bloom, vignette, depth of field, ambient occlusion, motion blur and chromatic aberration are mirrored; the rest is warned by the add-on"),
+            new KeyValuePair<string, string>("studiotextplugin",
+                "Text Plugin: each text is drawn with the game's font into texts/ and shown in Blender where and when the game shows it, in its colour; text edited during the clip keeps the words it had at export"),
             new KeyValuePair<string, string>("twolut",
                 "TwoLut: its second LUT (Amplify Color's blend LUT) is exported with the first and mixed as in the game"),
         };

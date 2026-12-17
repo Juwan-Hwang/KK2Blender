@@ -526,10 +526,11 @@ def _save_lut(path, invert=True, size=32, pixels=None):
         px[..., :3] = 1 - px[..., :3]
     if pixels is not None:
         px[..., :3] = pixels
+    # Colour space first: changing it afterwards regenerates a new image's pixels (black) before the save.
+    img.colorspace_settings.name = "Non-Color"
     img.pixels.foreach_set(px.ravel())
     img.filepath_raw = str(path)
     img.file_format = "PNG"
-    img.colorspace_settings.name = "Non-Color"
     img.save()
     bpy.data.images.remove(img)
 
@@ -553,6 +554,7 @@ def _effects_rows(frames, **cols):
     data[:, layout.index("clear_flags")] = 2
     data[:, layout.index("line_width")] = 0.32
     data[:, layout.index("ambient_shadow_a")] = 0.15
+    data[:, layout.index("ace_exposure")] = 1.0
     for k, v in cols.items():
         data[:, layout.index(k)] = v
     return layout, data
@@ -601,7 +603,14 @@ def test_lut_grading_renders_like_amplify():
     pimg = bpy.data.images.load(str(tmp / "luts" / "lut_000.png"))
     pnode = probe.nodes.new("CompositorNodeImage")
     pnode.image = pimg
-    probe.links.new(pnode.outputs[0], probe.nodes.new("NodeGroupOutput").inputs[0])
+    # Read it the way the grading does: through Map UV at a fixed point (a bare Image node is drawn at
+    # its own size and position, so a 4 x 4 render can miss it).
+    puv = probe.nodes.new("ShaderNodeCombineXYZ")
+    puv.inputs[0].default_value, puv.inputs[1].default_value, puv.inputs[2].default_value = 0.6, 0.5, 1.0
+    pmap = probe.nodes.new("CompositorNodeMapUV")
+    probe.links.new(pnode.outputs[0], pmap.inputs["Image"])
+    probe.links.new(puv.outputs[0], pmap.inputs["UV"])
+    probe.links.new(pmap.outputs[0], probe.nodes.new("NodeGroupOutput").inputs[0])
     sc.compositing_node_group = probe
     if np.allclose(render("probe"), 0):
         print("SKIP pixel check: the compositor's Image node reads black here (no GPU / emulated Blender)")
@@ -611,9 +620,74 @@ def test_lut_grading_renders_like_amplify():
         return
     effects.apply({}, folder=folder)
     graded = render("graded")
-    want = look.lut_lookup(plain, lut)
+    # The game's linear-space pass: Amplify's encode, the LUT, Amplify's decode (then the view's sRGB).
+    want = look.linear_to_srgb(look.amplify_grade(look.srgb_to_linear(plain), lut))
     assert not np.allclose(plain, graded, atol=0.05), (plain, graded)
     assert np.allclose(graded, want, atol=3 / 255), (plain, graded, want)
+    # A neutral LUT leaves the picture as it was, up to Amplify's own encode/decode round trip.
+    _save_lut(tmp / "luts" / "lut_000.png", invert=False)
+    for im in [i for i in bpy.data.images if i.filepath and Path(bpy.path.abspath(i.filepath)).name == "lut_000.png"]:
+        bpy.data.images.remove(im)
+    effects.apply({}, folder=folder)
+    neutral = render("neutral")
+    want = look.linear_to_srgb(look.amplify_decode(look.amplify_encode(look.srgb_to_linear(plain))))
+    assert np.allclose(neutral, want, atol=3 / 255), (plain, neutral, want)
+    assert np.allclose(neutral, plain, atol=6 / 255), (plain, neutral)
+
+
+def test_pp_grading_renders_like_the_stack():
+    """PostProcessingEffect's HDR grading (contrast, saturation, filter, post exposure, Neutral tonemapper)
+    rendered through the compositor's baked LUT comes out as look.pp_apply gives, and its strong contrast
+    doesn't crush a dark colour to black the way a linear contrast would."""
+    reset()
+    from kk2blender import effects, look
+    cg = {"gradingMode": "HighDefinitionRange", "tonemapper": "Neutral", "saturation": 30, "contrast": 70,
+          "colorFilter": [1, 0.98, 0.99, 1], "postExposure": 0.1}
+    sc = bpy.context.scene
+    cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
+    sc.collection.objects.link(cam)
+    sc.camera = cam
+    sc.render.engine = "BLENDER_WORKBENCH"
+    sc.display.shading.background_type = "VIEWPORT"
+    sc.render.resolution_x = sc.render.resolution_y = 4
+    sc.view_settings.view_transform = "Standard"
+    sc.view_settings.look = "None"
+    sc.render.compositor_device = "CPU"
+    sc.render.image_settings.file_format = "OPEN_EXR"
+    sc.render.image_settings.color_depth = "32"
+    tmp = Path(tempfile.mkdtemp())
+
+    def render(name, colour):
+        top = max(1.0, max(colour))
+        gain.inputs["Scale"].default_value = top
+        sc.display.shading.background_color = tuple(c / top for c in colour)
+        out = tmp / f"{name}.exr"
+        sc.render.filepath = str(out)
+        bpy.ops.render.render(write_still=True)
+        img = bpy.data.images.load(str(out))
+        return np.array(img.pixels[:]).reshape(4, 4, img.channels)[1, 1, :3]
+
+    tree = bpy.data.node_groups.new("pp", "CompositorNodeTree")
+    tree.interface.new_socket("Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+    b = effects._Builder(tree, 1)
+    layers = tree.nodes.new("CompositorNodeRLayers")
+    # The viewport background colour stops at 1; scale it up to reach HDR values.
+    gain = tree.nodes.new("ShaderNodeVectorMath")
+    gain.operation = "SCALE"
+    gain.inputs["Scale"].default_value = 1.0
+    tree.links.new(layers.outputs["Image"], gain.inputs[0])
+    tree.links.new(effects.add_pp_grading(b, gain.outputs[0], cg), tree.nodes.new("NodeGroupOutput").inputs[0])
+    sc.compositing_node_group = tree
+    if np.allclose(render("probe", (0.4, 0.4, 0.4)), 0):
+        print("SKIP pixel check: the compositor's Image node reads black here (no GPU / emulated Blender)")
+        assert sum(1 for n in tree.nodes if n.type == "MAP_UV") == 2
+        return
+    for i, colour in enumerate(([0.02, 0.06, 0.02], [0.18, 0.18, 0.18], [0.6, 0.3, 0.2], [2.0, 1.5, 1.0])):
+        got = render(f"c{i}", colour)
+        want = look.pp_apply(np.array(colour), cg)
+        assert np.allclose(got, want, atol=2e-3), (colour, got, want)
+    dark = render("dark", (0.02, 0.06, 0.02))
+    assert dark[1] > 0.01, dark  # a dark green stays green
 
 
 def _identity_lut_np(size=32):

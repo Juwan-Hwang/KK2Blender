@@ -89,12 +89,13 @@ namespace KK2Blender.Tests
             var none = SceneChecks.Effects(3, 0.35f, false, true, new[] { 0.2f, 0.2f, 0.3f });
             Assert.Empty(none);
             var all = SceneChecks.Effects(true, false, true, true, true);
-            Assert.Equal(5, all.Count);
+            Assert.Equal(4, all.Count);
             Assert.Contains(all, w => w.Contains("sun shafts are approximated"));
             Assert.Contains(all, w => w.Contains("shadows are off"));
             Assert.Contains(all, w => w.Contains("tonemapping"));
             Assert.Contains(all, w => w.Contains("mask"));
-            Assert.Contains(all, w => w.Contains("linear colour space"));
+            // Amplify's linear-space pass is reproduced by the add-on: no note on the colour space.
+            Assert.DoesNotContain(all, w => w.Contains("colour space"));
             Assert.DoesNotContain(all, w => w.Contains("not exported"));
         }
 

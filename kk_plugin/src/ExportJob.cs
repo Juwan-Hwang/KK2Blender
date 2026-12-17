@@ -282,6 +282,31 @@ namespace KK2Blender
                 progress.Save(progressPath);
             }
 
+            // 1d. Text Plugin subtitles, each drawn once with the game's font (TextExporter).
+            var textEntries = new Dictionary<int, JsonObject>();
+            var textNotes = new List<string>();
+            foreach (var f in objects.OfType<OCIFolder>().OrderBy(o => o.objectInfo.dicKey))
+            {
+                if (TextExporter.Find(f) == null)
+                {
+                    continue;
+                }
+                if (textEntries.Count == 0)
+                {
+                    Status = "Drawing subtitles";
+                    yield return null;
+                }
+                var entry = TextExporter.Export(f, Folder, textEntries.Count, textNotes);
+                if (entry != null)
+                {
+                    textEntries[f.objectInfo.dicKey] = entry;
+                }
+            }
+            foreach (var n in textNotes)
+            {
+                Plugin.Log.LogWarning(n);
+            }
+
             // 2. Static description (completed after the bake).
             var scene = new JsonObject()
                 .Set("format", "kk2blender-scene")
@@ -292,7 +317,7 @@ namespace KK2Blender
                 .Set("screen", new object[] { Screen.width, Screen.height })
                 .Set("characters", charEntries.Cast<object>().ToList())
                 .Set("items", objects.OfType<OCIItem>().Where(o => o.objectItem != null).OrderBy(o => o.objectInfo.dicKey).Select(o => (object)Describe(o, propFiles)).ToList())
-                .Set("folders", objects.OfType<OCIFolder>().OrderBy(o => o.objectInfo.dicKey).Select(o => (object)Describe(o)).ToList())
+                .Set("folders", objects.OfType<OCIFolder>().OrderBy(o => o.objectInfo.dicKey).Select(o => (object)Describe(o, textEntries)).ToList())
                 .Set("studio_lights", objects.OfType<OCILight>().OrderBy(o => o.objectInfo.dicKey).Select(o => (object)Describe(o)).ToList())
                 .Set("studio_cameras", objects.OfType<OCICamera>().OrderBy(o => o.objectInfo.dicKey).Select(o => (object)new JsonObject()
                     .Set("key", o.objectInfo.dicKey)
@@ -570,6 +595,7 @@ namespace KK2Blender
             diagnostics.Scene.AddRange(effects.Notes);
             diagnostics.Scene.AddRange(audio.Notes);
             diagnostics.Scene.AddRange(Format.Bundle.SceneChecks.Audio(audio.Describe()));
+            diagnostics.Scene.AddRange(textNotes);
             diagnostics.Scene.AddRange(SceneNotes(studio.sceneInfo));
             if (resumeFrame > 0)
             {
@@ -746,13 +772,19 @@ namespace KK2Blender
                 && byNo.TryGetValue(no, out load);
         }
 
-        private static JsonObject Describe(OCIFolder folder)
+        private static JsonObject Describe(OCIFolder folder, Dictionary<int, JsonObject> texts)
         {
-            return new JsonObject()
+            var d = new JsonObject()
                 .Set("key", folder.objectInfo.dicKey)
                 .Set("name", folder.name)
                 .Set("parent", Parent(folder))
                 .Set("track", "folder:" + folder.objectInfo.dicKey);
+            JsonObject text;
+            if (texts != null && texts.TryGetValue(folder.objectInfo.dicKey, out text))
+            {
+                d.Set("text", text);
+            }
+            return d;
         }
 
         private static JsonObject Describe(OCILight light)

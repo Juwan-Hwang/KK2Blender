@@ -93,6 +93,11 @@ def import_scene(path, lighting_preset="soft", render_preset="final", import_cha
     look_channels = look.channels(folder.scene_tracks)
     toon_globals = look.toon_globals(look_channels, effects_info)
     staging.build_items(folder, FRAME_START, stage, log=report.info, toon_globals=toon_globals)
+    try:
+        from . import texts
+        texts.build(folder, FRAME_START, stage, log=report.warn)
+    except Exception as e:  # subtitles are a nicety; never lose the scene over them
+        report.warn(f"Text Plugin texts not built: {e}")
     from . import item_state
     for w in item_state.scene_warnings(effects_info, folder.scene.get("map"), has_look=look_channels is not None):
         report.warn(f"scene: {w}")

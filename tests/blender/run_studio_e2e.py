@@ -14,8 +14,8 @@ import tempfile
 import traceback
 from pathlib import Path
 
+import bpy  # first: as a Python module (pip bpy), addon_utils exists only once bpy is imported
 import addon_utils
-import bpy
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
