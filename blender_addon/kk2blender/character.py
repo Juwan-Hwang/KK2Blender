@@ -821,6 +821,12 @@ def apply(ch, bundle, tracks, frame_start, log, export_folder=None, toon_globals
         bake.apply_eye_textures()
     except Exception as e:  # eye looks are a nicety; never fail the import over them
         log(f"eye look not applied: {e}")
+    try:
+        # After the cloth caches, so the lift sits between them and the outline shell.
+        from . import coplanar
+        coplanar.apply(ch.parts(), log)
+    except Exception as e:  # a look fix; never lose the character over it
+        log(f"coincident cut-out parts not lifted: {e}")
     if arm is not None and extras is not None and extras.simulate_bones and character_id is not None:
         try:
             from . import physics

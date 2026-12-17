@@ -369,6 +369,104 @@ def test_outlines_of_blended_parts_draw_dithered():
     assert lines and "1 outline" in lines[0], lines
 
 
+def _cut_out_material(name, rgb, left):
+    """A dithered emission material that keeps only the left (or right) half of the UV square."""
+    mat = bpy.data.materials.new(name)
+    mat.surface_render_method = "DITHERED"
+    nt = mat.node_tree
+    nt.nodes.clear()
+    uv = nt.nodes.new("ShaderNodeTexCoord")
+    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+    cmp = nt.nodes.new("ShaderNodeMath")
+    cmp.operation = "LESS_THAN" if left else "GREATER_THAN"
+    cmp.inputs[1].default_value = 0.5
+    emit = nt.nodes.new("ShaderNodeEmission")
+    emit.inputs["Color"].default_value = (*rgb, 1.0)
+    clear = nt.nodes.new("ShaderNodeBsdfTransparent")
+    mix = nt.nodes.new("ShaderNodeMixShader")
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    nt.links.new(uv.outputs["UV"], sep.inputs[0])
+    nt.links.new(sep.outputs[0], cmp.inputs[0])
+    nt.links.new(cmp.outputs[0], mix.inputs[0])
+    nt.links.new(clear.outputs[0], mix.inputs[1])
+    nt.links.new(emit.outputs[0], mix.inputs[2])
+    nt.links.new(mix.outputs[0], out.inputs["Surface"])
+    return mat
+
+
+def test_coincident_cut_out_parts_are_lifted_apart():
+    """Two copies of one plane in the same place, each cut out to the other half (a cape worn twice with
+    the PA and 15 lettering): both halves show after coplanar.apply. Rendered with EEVEE where it runs
+    (the board's GPU); elsewhere only the modifiers are checked."""
+    reset()
+    from kk2blender import coplanar
+    sc = bpy.context.scene
+    parts = []
+    for name, rgb, left in (("cape", (1.0, 0.0, 0.0), True), ("cape_2", (0.0, 1.0, 0.0), False)):
+        bpy.ops.mesh.primitive_plane_add(size=2.0)
+        obj = bpy.context.object
+        obj.name = name
+        obj.modifiers.new("Armature modifier", "ARMATURE")
+        obj.modifiers.new(coplanar.OUTLINE_MODIFIER, "SOLIDIFY")
+        obj.data.materials.append(_cut_out_material(name, rgb, left))
+        parts.append(obj)
+    other = bpy.data.objects.new("lone", bpy.data.meshes.new("lone"))  # no vertices: ignored
+    cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
+    cam.data.type = "ORTHO"
+    cam.data.ortho_scale = 2.0
+    cam.data.clip_start, cam.data.clip_end = 0.01, 10.0
+    cam.location = (0.0, 0.0, 3.0)
+    sc.collection.objects.link(cam)
+    sc.camera = cam
+    sc.render.resolution_x = sc.render.resolution_y = 8
+    sc.render.image_settings.file_format = "PNG"
+    sc.view_settings.view_transform = "Standard"
+    sc.world = bpy.data.worlds.new("w")
+    sc.world.color = (0.0, 0.0, 1.0)
+    tmp = Path(tempfile.mkdtemp())
+
+    def render(name):
+        out = tmp / f"{name}.png"
+        sc.render.filepath = str(out)
+        bpy.ops.render.render(write_still=True)
+        img = bpy.data.images.load(str(out))
+        px = np.array(img.pixels[:]).reshape(8, 8, img.channels)[..., :3]
+        return px[4, 1], px[4, 6]  # a left-half and a right-half pixel
+
+    eevee = None
+    try:
+        sc.render.engine = "BLENDER_EEVEE"
+        sc.eevee.taa_render_samples = 1
+        eevee = render("before")
+        print("coincident cut-outs before the lift (left, right):", eevee)
+    except Exception as e:
+        print("SKIP render check: EEVEE can't render here:", e)
+        eevee = None
+    lines = []
+    assert coplanar.apply(parts + [other], lines.append) == 1
+    assert lines and "cape = cape_2" in lines[0], lines
+    assert coplanar.MODIFIER not in [m.name for m in parts[0].modifiers]
+    names = [m.name for m in parts[1].modifiers]
+    assert names == ["Armature modifier", coplanar.MODIFIER, coplanar.OUTLINE_MODIFIER], names
+    lift = parts[1].modifiers[coplanar.MODIFIER]
+    assert lift.direction == "NORMAL" and lift.mid_level == 0.0 and abs(lift.strength - coplanar.STEP) < 1e-9
+    assert coplanar.apply(parts, lines.append) == 1  # again: updates, doesn't stack
+    assert [m.name for m in parts[1].modifiers].count(coplanar.MODIFIER) == 1
+    # Copies that draw no dithered material (EEVEE's blended ones have no depth-equal pass) are left alone.
+    for o in parts:
+        o.data.materials[0].surface_render_method = "BLENDED"
+    parts[1].modifiers.remove(parts[1].modifiers[coplanar.MODIFIER])
+    assert coplanar.apply(parts, lines.append) == 0
+    for o in parts:
+        o.data.materials[0].surface_render_method = "DITHERED"
+    coplanar.apply(parts, lines.append)
+    if eevee is not None:
+        left, right = render("after")
+        print("after the lift (left, right):", left, right)
+        assert np.allclose(left, [1, 0, 0], atol=0.05), left
+        assert np.allclose(right, [0, 1, 0], atol=0.05), right
+
+
 def _coverage_folder(tmp, frames=4, version="0.1.7"):
     """An export with one multi-part item (renderer visibility, colours, emission, light cancel, line),
     a screen-effect item and a spot light whose angle, range and shadow change."""

@@ -84,6 +84,16 @@ drawn into the texture as well. One outline, KKBP's, results.
   (`blender_addon/kk2blender/shapes.py`), and the weights set at export are noted on the mesh's entry in the bundle's
   `kk2blender.json` (`blend_shape_weights`).
 
+- **Accessories worn twice in the same place** (add-on 0.1.14): a card can put the same accessory mesh
+  on two slots at the same spot, each copy with a texture that cuts away all but its own patch (a cape
+  with "PA" on one copy and "15" on the other). The game clips every cut-out pixel in all passes, so the
+  patches never overlap. EEVEE shades dithered materials where their depth equals the depth prepass's,
+  so of two coplanar copies the one shaded last paints its clipped pixels (black in KKBP's light and dark
+  bakes) over the other's patch. The add-on finds parts whose vertices coincide, one of them cut out,
+  and lifts every copy after the first 0.2 mm per copy along its normals with a Displace modifier
+  ("KK2Blender coplanar lift", after the armature and cloth cache, before KKBP's outline shell). The
+  export is unchanged; re-import to get it.
+
 ## The export self-check
 
 Every export writes `diagnostics.json` and `diagnostics.txt` into the export folder and the summary to

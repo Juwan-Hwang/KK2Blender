@@ -90,6 +90,12 @@ contrast no longer crushes shadows to black or blows out highlights. Text Plugin
 with the game's own font at export and shown in Blender where and when the game shows them; exports from
 older Studio versions get the text in a Blender font, left hidden.
 
+**Accessories worn twice in one place** (add-on 0.1.14): when a card wears the same accessory mesh on
+two slots at the same spot, each cut out to its own patch (a cape lettered "PA" on one copy and "15" on
+the other), EEVEE no longer paints one copy's clipped pixels over the other as a flat black panel: the
+copies after the first are lifted a fraction of a millimetre apart. Re-import the scene to get it; no
+new export is needed.
+
 ## Known gaps
 
 - Nothing here has run inside the game yet; the first in-game test is [docs/testing-plan.md](docs/testing-plan.md).
