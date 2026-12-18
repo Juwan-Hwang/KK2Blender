@@ -16,6 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import bpy
+import mathutils
 import numpy as np
 from mathutils import Matrix
 
@@ -1356,6 +1357,112 @@ def test_vertex_light_slots_keyed_from_the_bake():
         assert np.allclose(sc[vl.prop(0, "col")], want_col, atol=1e-5)
         assert np.allclose(sc[vl.prop(1, "col")], 0.0)
     assert np.allclose(sc[vl.MAIN], vl.srgb_to_linear([0.97, 0.97, 1.0]) - 1.0, atol=1e-5)
+
+
+def test_matcap_wires_matcap_shaders_only():
+    """0.1.16: BetterMatcap materials get the matcap lookup on Light and Dark (the same colour: unlit);
+    other shaders and outline copies are left alone, and a second pass adds nothing."""
+    ef, sc = _ef_scene()
+    from kk2blender import matcap
+    mats = _ef_fake_kkbp_character(sc)
+    mats[0]["kkbp_id"] = "meka"
+    ob = bpy.data.objects["body"]
+    plain = mats[0].copy()
+    plain["kkbp_id"] = "cloth"
+    ob.data.materials.append(plain)
+    path = Path(tempfile.mkdtemp()) / "0088.png"
+    im = bpy.data.images.new("mc", 8, 8)
+    im.pixels = [0.2, 0.3, 0.4, 1.0] * 64
+    im.filepath_raw = str(path)
+    im.file_format = "PNG"
+    im.save()
+    tex = SimpleNamespace(raw="_Matcap", file=path)
+    bundle = SimpleNamespace(materials=[SimpleNamespace(id="meka", shader="BetterMatcap", textures=(tex,)),
+                                        SimpleNamespace(id="cloth", shader="xukmi/MainItemPlus", textures=(tex,))])
+    lines = []
+    assert matcap.apply_character([ob], bundle, lines.append) == 1, lines
+    t = mats[0].node_tree
+    sh = t.nodes["shader"]
+    a, b = sh.inputs["Light"].links[0].from_socket, sh.inputs["Dark"].links[0].from_socket
+    assert a == b and a.node.name == f"{matcap.NODE} light"
+    assert a.node.inputs["A"].links[0].from_node.bl_idname == "ShaderNodeTexImage"
+    assert t.nodes[f"{matcap.NODE} image"].extension == "EXTEND"
+    assert sh.inputs["Light alpha"].links[0].from_node.bl_idname == "ShaderNodeTexImage"
+    ratio = t.nodes[f"{matcap.NODE} ratio"].inputs["B"].default_value
+    want = 1.0 / matcap.srgb_to_linear([0.6, 0.4, 0.3])   # the fake bake image's pixels read as sRGB codes
+    assert np.allclose(list(ratio)[:3], want, rtol=2e-2), (list(ratio), want)  # 8-bit pixels
+    assert not any(n.name.startswith(matcap.NODE) for n in plain.node_tree.nodes)
+    assert not any(n.name.startswith(matcap.NODE) for n in mats[1].node_tree.nodes)
+    assert matcap.apply_character([ob], bundle, lines.append) == 0
+
+
+def test_matcap_lookup_matches_better_matcap_in_eevee():
+    """0.1.16: the node lookup equals matcap.matcap_uv in EEVEE's camera space (a coordinate-coded
+    matcap: R = u, G = v), on quads facing the camera and turned away from it."""
+    reset()
+    from kk2blender import matcap
+    sc = bpy.context.scene
+    sc.render.engine = "BLENDER_EEVEE"
+    sc.view_settings.view_transform = "Standard"
+    n = 64
+    im = bpy.data.images.new("uvcode", n, n, float_buffer=True)
+    im.colorspace_settings.name = "Non-Color"
+    xs = (np.arange(n) + 0.5) / n
+    px = np.zeros((n, n, 4))
+    px[:, :, 0] = xs[None, :]
+    px[:, :, 1] = xs[:, None]
+    px[:, :, 3] = 1.0
+    im.pixels = px.ravel().tolist()
+    cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
+    cam.location = (0.0, 0.0, 2.0)                       # looking down -Z
+    cam.data.type = "ORTHO"
+    cam.data.ortho_scale = 0.02
+    sc.collection.objects.link(cam)
+    sc.camera = cam
+    cases = [0.0, 30.0, -50.0, 70.0]
+    got, want = [], []
+    for ang in cases:
+        for o in list(sc.objects):
+            if o.type == "MESH":
+                bpy.data.objects.remove(o)
+        me = bpy.data.meshes.new("q")
+        me.from_pydata([(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)], [], [(0, 1, 2, 3)])
+        ob = bpy.data.objects.new("q", me)
+        ob.rotation_euler = (np.radians(ang * 0.5), np.radians(ang), 0.0)
+        sc.collection.objects.link(ob)
+        mat = bpy.data.materials.new("q")
+        mat.use_nodes = True
+        t = mat.node_tree
+        for nd in list(t.nodes):
+            t.nodes.remove(nd)
+        uv = matcap._uv_nodes(t, 0, 0)
+        tx = t.nodes.new("ShaderNodeTexImage")
+        tx.image = im
+        tx.interpolation = "Closest"
+        tx.extension = "EXTEND"
+        t.links.new(uv, tx.inputs["Vector"])
+        em_ = t.nodes.new("ShaderNodeEmission")
+        out = t.nodes.new("ShaderNodeOutputMaterial")
+        t.links.new(tx.outputs["Color"], em_.inputs["Color"])
+        t.links.new(em_.outputs[0], out.inputs["Surface"])
+        me.materials.append(mat)
+        sc.render.resolution_x = sc.render.resolution_y = 4
+        sc.render.image_settings.file_format = "OPEN_EXR"
+        sc.render.image_settings.color_depth = "32"
+        path = Path(tempfile.mkdtemp()) / "m.exr"
+        sc.render.filepath = str(path)
+        bpy.ops.render.render(write_still=True)
+        img = bpy.data.images.load(str(path))
+        p = np.array(img.pixels[:]).reshape(4, 4, img.channels)
+        got.append(p[2, 2, :2])
+        bpy.context.view_layer.update()
+        nrm = (ob.matrix_world.to_3x3() @ mathutils.Vector((0, 0, 1))).normalized()
+        view = cam.matrix_world.inverted()
+        pos = view @ mathutils.Vector((0.0, 0.0, 0.0))     # the camera object's space: -Z forward, as Unity's view
+        nv = (view.to_3x3() @ nrm).normalized()
+        want.append(matcap.matcap_uv(pos, nv))
+    got, want = np.array(got), np.array(want)
+    assert np.allclose(got, want, atol=1.5 / n), (got, want)
 
 
 _WANT = [w for w in os.environ.get("KK2B_TESTS", "").split(",")] or [""]

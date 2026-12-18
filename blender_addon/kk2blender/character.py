@@ -823,6 +823,11 @@ def apply(ch, bundle, tracks, frame_start, log, export_folder=None, toon_globals
     except Exception as e:  # a look match; never lose the character over it
         log(f"Studio's toon globals not applied: {e}")
     try:
+        from . import matcap
+        matcap.apply_character(ch.parts(), bundle, log)
+    except Exception as e:  # a look match; never lose the character over it
+        log(f"matcap shaders not drawn: {e}")
+    try:
         from . import vertex_lights
         vertex_lights.apply_character(ch.parts(), bundle, log)
     except Exception as e:  # a look match; never lose the character over it

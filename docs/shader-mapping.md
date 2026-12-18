@@ -113,6 +113,15 @@ drawn into the texture as well. One outline, KKBP's, results.
   lighting presets' world, so the dark bake rarely shows. `vertex_lights` can draw the game's split from
   Studio's character light instead (`TOON_SPLIT`), but the recorded light direction lit the wrong side in
   the audit scene (the game seems to aim it relative to the camera), so it stays off.
+- **Matcap shaders** (add-on 0.1.16, `matcap.py`): MaterialEditor's BetterMatcap (and any non-xukmi
+  shader named "matcap" with a `_Matcap` texture) draws a black Standard surface plus, as emission, the
+  `_Matcap` texture at `saturate(r.xy / (2 sqrt(r.x^2 + r.y^2 + (r.z + 1)^2)) + 0.5)`, with
+  `r = reflect(view-space position, view-space normal)` (the position is not normalised). KKBP's bake
+  holds only the matcap's flat average, so the add-on draws the lookup with nodes (Vector Transform to
+  camera space with Z flipped: Blender's camera space looks down +Z, Unity's view space down -Z) and
+  feeds both the Light and Dark inputs with the light bake times matcap / the bake's average: the part
+  shows the matcap and stays unlit, as in the game. Outline copies are left alone. Re-import to get it;
+  no new export is needed.
 - **Hidden frames are not material changes** (add-on 0.1.15): a renderer's hidden frames come as NaN in
   the bake's material channels; they hold the last value (`look.held_rows`) instead of being reported as a
   change no KKBP parameter can take.

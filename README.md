@@ -101,6 +101,11 @@ characters drawn with xukmi's shaders as in the game (a purple light gives purpl
 hair part the game hides no longer leaves its black outline behind across the face. Re-import the scene
 to get it; no new export is needed.
 
+**Matcap accessories** (add-on 0.1.16): parts a card draws with MaterialEditor's BetterMatcap shader (a
+metal headphone frame, chrome trims) now show their matcap as the game does: a lit metal sphere picture
+looked up by the view, unlit, instead of KKBP's one flat average colour, which the grading took to black.
+Re-import the scene to get it; no new export is needed.
+
 ## Known gaps
 
 - Nothing here has run inside the game yet; the first in-game test is [docs/testing-plan.md](docs/testing-plan.md).

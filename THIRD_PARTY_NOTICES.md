@@ -13,6 +13,10 @@ These projects were studied for their logic and approach:
   through Unity's vertex light slots (KKPVertexLights.cginc, the *VertFrag.cginc shading term). The
   behaviour is re-implemented as our own Blender node group and Python (`vertex_lights.py`, add-on
   0.1.15); no shader code is copied.
+- IllusionMods/KoikatsuModdingTools (MIT, Copyright (c) 2020 IllusionMods): how MaterialEditor's
+  BetterMatcap shader looks up its `_Matcap` texture (the view-space reflection and its sphere-map
+  coordinate) and draws it unlit. Re-implemented as our own Blender nodes (`matcap.py`, add-on 0.1.16);
+  no shader code is copied.
 
 KKBP (MIT, Copyright (c) 2026 KKBP developers) is used as an installed dependency: its exporter runs
 in the game and its importer in Blender. Its test bundle builder is used by this project's tests
