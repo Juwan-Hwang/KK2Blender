@@ -100,24 +100,26 @@ class CharacterBake:
             if np.isnan(rows).all():
                 continue
             posed[bid] = pose.posed_matrices(rows, rest[bid], ml[bid], by_id[bid].game_scale)
-        basis = pose.basis_matrices(posed, parents, ml, self.n)
+        # One bone's basis at a time (keyed, then dropped): a long clip's skeleton is gigabytes of matrices.
+        basis = pose.iter_basis_matrices(posed, parents, ml, self.n)
 
         # The bake already holds the game's joint corrections and look-at; KKBP's own constraints and
         # drivers on these bones would apply them twice.
-        for name in basis:
+        for name in posed:
             pb = arm.pose.bones[name]
             for c in list(pb.constraints):
                 pb.constraints.remove(c)
             pb.rotation_mode = "QUATERNION"
         if arm.animation_data:
             for d in list(arm.animation_data.drivers):
-                if d.data_path.startswith('pose.bones["') and d.data_path.split('"')[1] in basis:
+                if d.data_path.startswith('pose.bones["') and d.data_path.split('"')[1] in posed:
                     arm.animation_data.drivers.remove(d)
 
         curves = anim.Curves(arm, f"{arm.name} (KK2Blender)")
         frames = _frames(self.n, self.frame_start)
-        for name, mats in basis.items():
+        for name, mats in basis:
             loc, quat, scale = space.decompose(mats)
+            del mats
             path = f'pose.bones["{name}"]'
             for i in range(3):
                 curves.curve(path + ".location", i, frames, loc[:, i], group=name)
@@ -125,7 +127,7 @@ class CharacterBake:
                 curves.curve(path + ".rotation_quaternion", i, frames, quat[:, i], group=name)
             for i in range(3):
                 curves.curve(path + ".scale", i, frames, scale[:, i], group=name, eps=1e-5)
-        self.log(f"animated {len(basis)} bones over {self.n} frames")
+        self.log(f"animated {len(posed)} bones over {self.n} frames")
 
     def apply_root(self):
         """The character root's world transform (Studio position, rotation, scale) on the armature."""
@@ -811,7 +813,8 @@ def apply(ch, bundle, tracks, frame_start, log, export_folder=None, toon_globals
     if export_folder is not None:
         try:
             from . import cloth
-            cloth.apply(bake, export_folder, frame_start, simulate=bool(extras and extras.simulate_cloth))
+            cloth.apply(bake, export_folder, frame_start, simulate=bool(extras and extras.simulate_cloth),
+                        exact_subframes=bool(extras and extras.motion_blur))
         except Exception as e:  # cloth is a rare extra; never lose the character over it
             log(f"cloth not applied: {e}")
     try:

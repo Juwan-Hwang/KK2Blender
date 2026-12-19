@@ -6,11 +6,17 @@ Game audio plays in real time while the bake runs slower, so only the moments a 
 restarts or changes are used; from each start the clip plays at real speed, repeated while it loops,
 as it sounds when the scene plays in Studio. A sound already playing on the first frame (Studio's BGM,
 started when the scene loaded) starts from its beginning there.
+
+`mix` renders the same strips to samples without Blender (pure numpy): a part of a long clip rendered
+on its own (frames A to B of the timeline) then carries exactly the sound the whole timeline has
+there, sounds that started before A included, which a scene cut to those frames can't know.
 """
 
 from __future__ import annotations
 
+import wave
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
@@ -137,3 +143,125 @@ def apply(folder, frame_start: int, log) -> int:
     if made:
         log(f"{made} sound strips in the sequencer")
     return made
+
+
+# --- mixdown without Blender ------------------------------------------------------------------------
+
+def read_wav(path) -> tuple[int, np.ndarray]:
+    """(sample rate, (samples, channels) float32 in -1..1) of a PCM (8/16/24/32-bit) or float WAV."""
+    data = Path(path).read_bytes()
+    if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        raise ValueError(f"{path}: not a WAV file")
+    at, fmt, payload = 12, None, None
+    while at + 8 <= len(data):
+        cid, size = data[at:at + 4], int.from_bytes(data[at + 4:at + 8], "little")
+        body = data[at + 8:at + 8 + size]
+        if cid == b"fmt ":
+            fmt = body
+        elif cid == b"data":
+            payload = body
+        at += 8 + size + (size & 1)
+    if fmt is None or payload is None:
+        raise ValueError(f"{path}: no fmt or data chunk")
+    tag, channels, rate = int.from_bytes(fmt[0:2], "little"), int.from_bytes(fmt[2:4], "little"), \
+        int.from_bytes(fmt[4:8], "little")
+    bits = int.from_bytes(fmt[14:16], "little")
+    if tag == 0xFFFE and len(fmt) >= 26:  # WAVE_FORMAT_EXTENSIBLE: the sub format's tag
+        tag = int.from_bytes(fmt[24:26], "little")
+    width = bits // 8
+    n = len(payload) // (width * channels)
+    raw = payload[:n * width * channels]
+    if tag == 3 and bits == 32:
+        x = np.frombuffer(raw, dtype="<f4").astype(np.float32)
+    elif tag == 3 and bits == 64:
+        x = np.frombuffer(raw, dtype="<f8").astype(np.float32)
+    elif tag == 1 and bits == 8:
+        x = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+    elif tag == 1 and bits == 16:
+        x = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+    elif tag == 1 and bits == 24:
+        b = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 3).astype(np.int32)
+        v = b[:, 0] | (b[:, 1] << 8) | (b[:, 2] << 16)
+        x = (np.where(v >= 1 << 23, v - (1 << 24), v) / float(1 << 23)).astype(np.float32)
+    elif tag == 1 and bits == 32:
+        x = (np.frombuffer(raw, dtype="<i4").astype(np.float64) / 2147483648.0).astype(np.float32)
+    else:
+        raise ValueError(f"{path}: WAV format {tag} at {bits} bits isn't supported")
+    return rate, x.reshape(n, channels)
+
+
+def write_wav(path, rate: int, samples: np.ndarray):
+    """(samples, channels) float to a 16-bit PCM WAV, clipped to -1..1 (as a mixdown clips)."""
+    x = np.asarray(samples, dtype=np.float64)
+    if x.ndim == 1:
+        x = x[:, None]
+    pcm = np.clip(np.round(x * 32767.0), -32768, 32767).astype("<i2")
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(x.shape[1])
+        w.setsampwidth(2)
+        w.setframerate(int(rate))
+        w.writeframes(pcm.tobytes())
+
+
+def _resampled(x: np.ndarray, src: int, dst: int) -> np.ndarray:
+    if src == dst or len(x) == 0:
+        return x
+    n = int(round(len(x) * dst / src))
+    t = np.arange(n, dtype=np.float64) * (src / dst)
+    return np.stack([np.interp(t, np.arange(len(x)), x[:, c]) for c in range(x.shape[1])], axis=1).astype(np.float32)
+
+
+def mix(folder_path, scene: dict, tracks, fps: float, first_frame: int = 0, frames: int | None = None,
+        rate: int | None = None) -> tuple[int, np.ndarray, list[str]]:
+    """The scene's sound as the sequencer strips `apply` makes play it, rendered to stereo samples for
+    timeline frames first_frame .. first_frame + frames (0-based; all frames when None): each strip's
+    clip from the same point, for the same frames, at its keyed per-frame volume (linear between
+    frames, as the keys play). Returns (rate, (samples, 2) float32, notes)."""
+    segs, clips, notes = plan(scene, tracks)
+    total = int(tracks.frame_count) if tracks is not None and hasattr(tracks, "frame_count") else \
+        max([s.end for s in segs], default=0)
+    if frames is None:
+        frames = max(total - first_frame, 0)
+    cache: dict[int, tuple[int, np.ndarray]] = {}
+    base = Path(folder_path)
+
+    def clip_audio(i):
+        if i not in cache:
+            entry = clips[i] if i < len(clips) else {}
+            path = base / entry["file"] if entry.get("file") else None
+            cache[i] = read_wav(path) if path is not None and path.exists() else (0, np.zeros((0, 2), np.float32))
+        return cache[i]
+
+    if rate is None:
+        rates = [clip_audio(s.clip)[0] for s in segs if clip_audio(s.clip)[0] > 0]
+        rate = max(set(rates), key=rates.count) if rates else 48000
+    spf = rate / float(fps)
+    # Sample positions are worked out on the whole timeline, so a part is exactly that stretch of the
+    # whole mix whichever frame it starts on.
+    w0 = int(round(first_frame * spf))
+    out = np.zeros((int(round(frames * spf)), 2), dtype=np.float32)
+    w1 = w0 + len(out)
+    for seg in segs:
+        src_rate, data = clip_audio(seg.clip)
+        if src_rate <= 0 or len(data) == 0:
+            continue
+        data = _resampled(data, src_rate, rate)
+        if data.shape[1] == 1:
+            data = np.repeat(data, 2, axis=1)
+        data = data[:, :2]
+        length = float(clips[seg.clip].get("length") or len(data) / rate)
+        for first, offset, shown in strip_plan(seg, length, fps):
+            s0, s1 = int(round(first * spf)), int(round((first + shown) * spf))
+            a, b = max(s0, w0), min(s1, w1)
+            if a >= b:
+                continue
+            # The strip starts round(offset * fps) frames into the clip (the strip's frame offset).
+            clip_at = a - s0 + int(round(round(offset * fps) * spf))
+            n = min(b - a, max(len(data) - clip_at, 0))
+            if n <= 0:
+                continue
+            g = seg.gain[first - seg.start:first - seg.start + shown]
+            t = (np.arange(n, dtype=np.float64) + (a - s0)) / spf  # frames into the strip
+            gain = np.interp(t, np.arange(len(g), dtype=np.float64), g) if len(g) else np.ones(n)
+            out[a - w0:a - w0 + n] += data[clip_at:clip_at + n] * gain[:, None].astype(np.float32)
+    return rate, out, notes

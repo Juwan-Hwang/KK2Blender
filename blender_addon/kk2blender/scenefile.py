@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -38,7 +39,10 @@ class ExportFolder:
 
 
 def open_folder(path) -> ExportFolder:
-    path = Path(path)
+    # Absolute, so every file the import points Blender at (textures, LUTs, point caches, sounds)
+    # still resolves after the .blend is saved elsewhere: on save Blender rewrites a path relative to
+    # the working directory as one relative to the .blend, which then points nowhere.
+    path = Path(os.path.abspath(path))
     if path.is_file():
         path = path.parent
     scene_path = path / "scene.json"

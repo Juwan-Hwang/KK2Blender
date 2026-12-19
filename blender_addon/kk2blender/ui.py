@@ -27,6 +27,12 @@ class KK2B_OT_import_all(bpy.types.Operator, ImportHelper):
     map_library: BoolProperty(name="Map from library", default=True,
                               description="Link the map from a kkbp-maps asset library when one has it")
     light_factor: FloatProperty(name="Studio light strength", default=1.0, min=0.0, soft_max=4.0)
+    scene_vignette: BoolProperty(name="Scene vignette", default=False,
+                                 description="Darken the frame's edges as the scene's vignette effect does "
+                                             "(off: left out; Blender's version is much stronger than the game's)")
+    exposure: FloatProperty(name="Scene exposure", default=-1.0, soft_min=-3.0, soft_max=2.0, step=25,
+                            description="Brightness before the scene's colour grading, in stops. -1 matches the "
+                                        "game's brightness in a measured scene (0: as rendered)")
     # Blender enhancements (off: the import is unchanged).
     subdivision: BoolProperty(name="Subdivision smoothing", default=False,
                               description="Subdivision Surface on the characters' body, hair and clothes (render only)")
@@ -47,7 +53,7 @@ class KK2B_OT_import_all(bpy.types.Operator, ImportHelper):
 
     def draw(self, context):
         layout = self.layout
-        for name in ("lighting", "render", "characters", "map_library", "light_factor"):
+        for name in ("lighting", "render", "characters", "map_library", "light_factor", "scene_vignette", "exposure"):
             layout.prop(self, name)
         box = layout.box()
         box.label(text="Blender enhancements")
@@ -71,7 +77,8 @@ class KK2B_OT_import_all(bpy.types.Operator, ImportHelper):
             extras = build.Extras(simulate_cloth=self.simulate_cloth, simulate_bones=self.simulate_bones,
                                   particles=self.particles, subdivision=self.subdivision,
                                   subdivision_levels=self.subdivision_levels, motion_blur=self.motion_blur,
-                                  shutter=self.shutter, volumetric_fog=self.volumetric_fog)
+                                  shutter=self.shutter, volumetric_fog=self.volumetric_fog,
+                                  scene_vignette=self.scene_vignette, exposure=self.exposure)
             report = build.import_scene(self.filepath, self.lighting, self.render, self.characters,
                                         self.map_library, self.light_factor, extras=extras)
         except Exception as e:

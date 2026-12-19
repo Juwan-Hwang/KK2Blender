@@ -139,7 +139,8 @@ def build_lights(tracks, frame_start, collection, which=("studio_light", "camera
 from .rigs import RIG_SHAPE_BUNDLE, rig_markers  # noqa: E402,F401  (kept here for callers)
 
 
-def build_items(folder, frame_start, collection, hide_rig_markers=True, log=print, toon_globals=None):
+def build_items(folder, frame_start, collection, hide_rig_markers=True, log=print, toon_globals=None,
+                exact_subframes=False):
     """Props: an empty per item keyed with its baked transform and visibility (named after the item and
     carrying its game asset), with the item's glb meshes under it. Each mesh follows its own renderer's
     visibility, and the item's Studio colours, emission, light cancel and line (item_state.py)."""
@@ -151,6 +152,7 @@ def build_items(folder, frame_start, collection, hide_rig_markers=True, log=prin
     if toon_globals and "line_width" in toon_globals and len(toon_globals["line_width"]) > 1:
         effects["line_width"] = np.asarray(toon_globals["line_width"])  # per frame (exporter 0.1.8)
     effect_items = []
+    skin_stats = {}
     for item in folder.scene.get("items", []):
         name = item.get("track")
         if tracks is None or name not in tracks:
@@ -196,7 +198,7 @@ def build_items(folder, frame_start, collection, hide_rig_markers=True, log=prin
             except Exception as e:
                 log(f"{item.get('name')}: light cancel / shadow tint / outline not applied: {e}")
             try:
-                _apply_item_skins(folder, item, name, parts, frame_start)
+                _apply_item_skins(folder, item, name, parts, frame_start, exact_subframes, skin_stats)
             except Exception as e:  # an animated prop's motion is a nicety; never lose the scene over it
                 log(f"{item.get('name')}: skinned motion not applied: {e}")
         frames = _frames(len(data), frame_start)
@@ -239,6 +241,9 @@ def build_items(folder, frame_start, collection, hide_rig_markers=True, log=prin
             pc.curve("hide_render", 0, frames, ph.astype(float), group="Visibility", interpolation="CONSTANT")
             pc.curve("hide_viewport", 0, frames, ph.astype(float), group="Visibility", interpolation="CONSTANT")
         made.append(obj)
+    if skin_stats:
+        log(f"animated props: point caches on {skin_stats['meshes']} meshes, {skin_stats['bytes'] / 2**20:.0f} MB "
+            f"(each pose stored once; {skin_stats['full'] / 2**20:.0f} MB with one sample per frame)")
     if effect_items:
         log(f"hid {len(effect_items)} screen-effect items (their mesh only carries a camera effect): "
             f"{', '.join(effect_items[:6])}")
@@ -571,13 +576,15 @@ def _point_attr(mesh, *names):
     return None
 
 
-def _apply_item_skins(folder, item, track, parts, frame_start):
+def _apply_item_skins(folder, item, track, parts, frame_start, exact_subframes=False, stats=None):
     """Animated props (their own skeleton or Animator): the bake carries every skinned vertex every
-    frame ("<item>:skin:<n>"); played back as a point cache on the prop's matching mesh."""
+    frame ("<item>:skin:<n>"); played back as a point cache on the prop's matching mesh. The channel
+    is streamed into the cache a block of frames at a time and each distinct pose is stored once
+    (pointcache.py): a long clip's prop channel can be tens of gigabytes decoded."""
     tracks = folder.scene_tracks
     if tracks is None:
         return
-    from . import cloth
+    from . import pointcache
     cache_dir = folder.path / "blender_cache"
     for part in parts:
         if part.type != "MESH":
@@ -590,18 +597,43 @@ def _apply_item_skins(folder, item, track, parts, frame_start):
         name = f"{track}:skin:{int(ordinal[0])}"
         if name not in tracks:
             continue
-        data = pose.fill_gaps(tracks.full(name))
-        pts = data.reshape(len(data), -1, 3)
-        if index.max() >= pts.shape[1]:
+        if index.max() >= tracks.channels[name].width // 3:
             continue
-        g = pts[:, index, :]
-        # glTF (Y up) to Blender (Z up), the way the glTF importer converts the mesh itself.
-        b = np.stack([g[..., 0], -g[..., 2], g[..., 1]], axis=-1).astype(np.float32)
-        path = cloth.write_cache(cache_dir, f"{bpy.path.clean_name(part.name)}_{item.get('key')}.pc2", b, float(frame_start))
+        path, slot, linear = pointcache.write_cache(
+            lambda name=name: tracks.iter_bits(name), lambda rows, frames, index=index: skin_positions(rows, index),
+            cache_dir, f"{bpy.path.clean_name(part.name)}_{item.get('key')}.pc2", tracks.frame_count,
+            float(frame_start), exact_subframes)
         mod = part.modifiers.new("KK2Blender motion", "MESH_CACHE")
         mod.cache_format = "PC2"
         mod.filepath = str(path)
         mod.frame_start = float(frame_start)
+        play_cache(part, mod, slot, linear, frame_start)
+        if stats is not None:
+            stats["meshes"] = stats.get("meshes", 0) + 1
+            stats["bytes"] = stats.get("bytes", 0) + path.stat().st_size
+            stats["full"] = stats.get("full", 0) + 32 + len(slot) * len(index) * 12
+
+
+def skin_positions(rows, index):
+    """A prop's baked skin rows (frames, vertices * 3, glTF space) to its mesh's vertex positions:
+    the vertices `index` picks, glTF (Y up) to Blender (Z up) the way the glTF importer converts the
+    mesh itself."""
+    g = np.asarray(rows).reshape(len(rows), -1, 3)[:, index, :]
+    return np.stack([g[..., 0], -g[..., 2], g[..., 1]], axis=-1).astype(np.float32)
+
+
+def play_cache(obj, mod, slot, linear, frame_start):
+    """A deduplicated cache (pointcache.py) plays each frame's sample through a keyed eval_frame; a
+    cache with one sample per frame plays by scene frame as before."""
+    from . import pointcache
+    if pointcache.identity(slot):
+        return
+    mod.play_mode = "CUSTOM"
+    mod.time_mode = "FRAME"
+    idx, values, lin = pointcache.eval_keys(slot, linear)
+    anim.Curves(obj, f"{obj.name} (KK2Blender)").keys(f'modifiers["{mod.name}"].eval_frame', 0,
+                                                       idx.astype(np.float64) + frame_start, values, lin,
+                                                       group="Point cache")
 
 
 def _attach_model(empty, path, collection):

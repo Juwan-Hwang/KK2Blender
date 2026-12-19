@@ -25,6 +25,8 @@ class Extras:
     motion_blur: bool = False
     shutter: float = 0.5
     volumetric_fog: bool = False
+    scene_vignette: bool = False      # Studio's / the post processing stack's vignette (off: dropped)
+    exposure: float = -1.0            # stops before the grading (effects.DEFAULT_EXPOSURE)
 
     def any(self) -> bool:
         return any((self.simulate_cloth, self.simulate_bones, self.particles, self.subdivision, self.motion_blur,
@@ -58,6 +60,40 @@ def _clear_startup_scene():
         bpy.data.objects.remove(o)
         if data is not None and data.users == 0:
             stores[kind].remove(data)
+
+
+def release_image_buffers(images) -> int:
+    """Frees the decoded pixels of images Blender can load again unchanged (a file on disk or packed
+    data, not edited since): KKBP reads a character's textures while it builds the materials, and a
+    scene of many characters would otherwise hold gigabytes of pixels it doesn't need until it renders,
+    when Blender loads each image again as it would after reopening the .blend. Returns how many."""
+    import os
+    freed = 0
+    for img in images:
+        try:
+            if not img.has_data or img.source != "FILE" or img.is_dirty:
+                continue
+            if img.packed_file is None and not os.path.isfile(bpy.path.abspath(img.filepath, library=img.library)):
+                continue
+            img.buffers_free()
+            freed += 1
+        except ReferenceError:  # removed while the character was built
+            continue
+    return freed
+
+
+def trim_heap():
+    """Hands memory the import freed back to the system (glibc keeps freed blocks of large numpy work
+    arrays mapped otherwise, so a scene of many characters looks as big as all their peaks together).
+    Linux only; elsewhere the allocator returns large blocks by itself."""
+    import sys
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):
+        pass
 
 
 def import_scene(path, lighting_preset="soft", render_preset="final", import_characters=True,
@@ -97,7 +133,8 @@ def import_scene(path, lighting_preset="soft", render_preset="final", import_cha
         report.warn(f"Studio lights for the xukmi shaders not keyed: {e}")
     look_channels = look.channels(folder.scene_tracks)
     toon_globals = look.toon_globals(look_channels, effects_info)
-    staging.build_items(folder, FRAME_START, stage, log=report.info, toon_globals=toon_globals)
+    staging.build_items(folder, FRAME_START, stage, log=report.info, toon_globals=toon_globals,
+                        exact_subframes=extras.motion_blur)
     try:
         from . import texts
         texts.build(folder, FRAME_START, stage, log=report.warn)
@@ -138,6 +175,9 @@ def import_scene(path, lighting_preset="soft", render_preset="final", import_cha
                     import traceback
                     traceback.print_exc()  # the system console keeps the details
                     report.warn(f"{ch_info['name']}: {type(e).__name__}: {e}")
+                finally:
+                    release_image_buffers(bpy.data.images)
+                    trim_heap()
 
     aspect = 16 / 9
     screen = folder.scene.get("screen")
@@ -156,7 +196,8 @@ def import_scene(path, lighting_preset="soft", render_preset="final", import_cha
             fog_volume = enhance.add_volumetric_fog(folder, FRAME_START, report.info)
         effects.apply(folder.scene.get("effects"), extra_bloom=lighting.PRESETS[lighting_preset].bloom,
                       folder=folder, frame_start=FRAME_START, log=lambda t: report.warn(f"scene: {t}"),
-                      mist=fog_volume is None)
+                      mist=fog_volume is None, vignette=extras.scene_vignette,
+                      exposure=extras.exposure)
     except Exception as e:
         report.warn(f"scene effects not applied: {e}")
     effects.apply_ambient_occlusion(folder.scene.get("effects"), folder)

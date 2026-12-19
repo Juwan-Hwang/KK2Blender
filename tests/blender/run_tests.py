@@ -280,7 +280,13 @@ def test_map_cameras_and_effects():
     assert any(o.type == "LIGHT" and o.get("kk2b_owner") == "map" for o in bpy.data.objects)
     assert s.compositing_node_group is not None
     assert any(n.bl_idname == "CompositorNodeGlare" for n in s.compositing_node_group.nodes)
+    # 0.1.17: the scene's vignette is left out unless asked for.
+    assert not any(n.bl_idname == "CompositorNodeEllipseMask" for n in s.compositing_node_group.nodes)
+    assert any("vignette left out" in w for w in report.warnings), report.warnings
     assert any("map" in line for line in report.lines), report.lines
+    from kk2blender import effects
+    tree = effects.apply(scene["effects"], folder=None, vignette=True)
+    assert any(n.bl_idname == "CompositorNodeEllipseMask" for n in tree.nodes)
 
 
 def test_item_alpha():
@@ -1346,8 +1352,10 @@ def test_vertex_light_slots_keyed_from_the_bake():
     tracks = Tracks(
         header={"lights": {"light:0": {"type": "point", "owner": "studio_light", "name": "Point light"},
                            "light:1": {"type": "directional", "owner": "other", "name": "Directional Chara",
-                                       "path": "StudioScene/Light Chara/Directional Chara"}}},
-        full=lambda name: rows if name == "light:0" else chara)
+                                       "path": "StudioScene/Light Chara/Directional Chara"},
+                           # 0.1.17: a spot light never sits in a vertex slot (Unity's are point lights only)
+                           "light:2": {"type": "spot", "owner": "studio_light", "name": "Spot light"}}},
+        full=lambda name: chara if name == "light:1" else rows)
     assert vl.key_scene(sc, tracks, 1, print) == 1
     want_col = vl.srgb_to_linear([0.936, 0.482, 0.952]) * 1.1
     for f in range(1, n + 1):
@@ -1463,6 +1471,168 @@ def test_matcap_lookup_matches_better_matcap_in_eevee():
         want.append(matcap.matcap_uv(pos, nv))
     got, want = np.array(got), np.array(want)
     assert np.allclose(got, want, atol=1.5 / n), (got, want)
+
+
+def _skin_scene(tmp, rows_bits, verts, index):
+    """A prop mesh whose vertices map to baked skin vertices `index`, its skin channel and the
+    folder _apply_item_skins reads."""
+    from conftest import write_k2t_v2
+    from kk2blender import k2t
+    frames = len(rows_bits)
+    write_k2t_v2(tmp / "scene.k2t", frames, [("item:7:skin:0", "skin", 0, rows_bits, "xor4")])
+    me = bpy.data.meshes.new("prop")
+    me.from_pydata([(float(i), 0.0, 0.0) for i in range(len(index))], [], [])
+    a = me.attributes.new("_KK_MESH", "INT", "POINT")
+    a.data.foreach_set("value", [0] * len(index))
+    b = me.attributes.new("_KK_VERTEX", "INT", "POINT")
+    b.data.foreach_set("value", [int(i) for i in index])
+    obj = bpy.data.objects.new("prop", me)
+    bpy.context.scene.collection.objects.link(obj)
+    folder = SimpleNamespace(scene_tracks=k2t.read(tmp / "scene.k2t"), path=tmp)
+    return obj, folder
+
+
+def _evaluated(obj, frame, subframe=0.0):
+    bpy.context.scene.frame_set(frame, subframe=subframe)
+    ev = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    me = ev.to_mesh()
+    co = np.empty(len(me.vertices) * 3, dtype=np.float32)
+    me.vertices.foreach_get("co", co)
+    ev.to_mesh_clear()
+    return co.reshape(-1, 3)
+
+
+def test_prop_skin_cache_deduplicated_plays_every_frame_0_1_17():
+    """A looping, holding prop: the streamed cache stores each pose once, and every frame shows
+    exactly the positions 0.1.16's one-sample-per-frame cache showed (bit for bit)."""
+    from kk2blender import staging
+    reset()
+    rng = np.random.default_rng(2)
+    verts = 6
+    poses = rng.normal(size=(5, verts * 3)).astype(np.float32)
+    seq = ([0] * 4 + [1, 2, 3] * 4 + [4] * 3 + [1, 2, 3] * 2 + [0, 4]) * 2
+    bits = poses[seq].view(np.uint32)
+    bits[9, 2] = np.float32(np.nan).view(np.uint32)  # a missing record holds the pose before it
+    frames = len(seq)
+    index = np.array([5, 0, 3, 3, 1])
+    want = pose.fill_gaps(bits.view(np.float32)).reshape(frames, -1, 3)[:, index, :]
+    want = np.stack([want[..., 0], -want[..., 2], want[..., 1]], axis=-1).astype(np.float32)
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        scene = bpy.context.scene
+        scene.frame_start, scene.frame_end = 1, frames
+        obj, folder = _skin_scene(tmp, bits, verts, index)
+        staging._apply_item_skins(folder, {"key": 7}, "item:7", [obj], 1)
+        mod = obj.modifiers["KK2Blender motion"]
+        assert mod.play_mode == "CUSTOM"
+        cache = Path(mod.filepath)
+        assert cache.stat().st_size == 32 + 5 * len(index) * 12, cache.stat().st_size  # five poses
+        # 0.1.16's cache: every frame, played by scene frame.
+        ref = bpy.data.objects.new("ref", obj.data.copy())
+        scene.collection.objects.link(ref)
+        from kk2blender import cloth
+        cloth.write_pc2(tmp / "ref.pc2", want, 1.0)
+        rm = ref.modifiers.new("ref", "MESH_CACHE")
+        rm.cache_format, rm.filepath, rm.frame_start = "PC2", str(tmp / "ref.pc2"), 1.0
+        for f in range(frames):
+            got = _evaluated(obj, f + 1)
+            assert np.array_equal(got.view(np.uint32), want[f].view(np.uint32)), (f, got, want[f])
+            assert np.array_equal(got.view(np.uint32), _evaluated(ref, f + 1).view(np.uint32)), f
+        # Between two frames of a cycle it blends as before.
+        for f in (5, 6, 30):
+            assert np.allclose(_evaluated(obj, f, 0.5), _evaluated(ref, f, 0.5), atol=1e-6), f
+        assert not list(tmp.glob("blender_cache/*.store"))
+
+
+def test_cloth_cache_streamed_matches_whole_array_0_1_17():
+    """Unity cloth: the streamed, deduplicated cache plays every frame bit for bit what 0.1.16's
+    whole-array maths wrote (gaps filled, renderer matrix per frame, object space)."""
+    from kk2blender import cloth, pointcache
+    rng = np.random.default_rng(5)
+    frames, verts = 47, 7
+    poses = rng.normal(size=(4, verts * 3)).astype(np.float32)
+    seq = [0, 0, 1, 2, 3, 1, 2, 3, 0] * 6
+    rows = poses[seq[:frames]].copy()
+    rows[3, 4] = np.nan
+    rows[:2] = np.nan
+    place = np.repeat(np.eye(4)[None], frames, axis=0)
+    place[:, :3, 3] = rng.normal(size=3)
+    place[20:30, 0, 3] += 0.5  # the renderer moves for a while: those frames get poses of their own
+    index = np.array([6, 0, 3, 3, 2])
+    to_obj = np.array(Matrix.Translation((0.1, -0.2, 0.3)) @ Matrix.Rotation(0.4, 4, "Z"))
+    # 0.1.16
+    v = pose.fill_gaps(rows).reshape(frames, -1, 3).astype(np.float64)
+    homo = np.concatenate([v @ space.UNITY_TO_BLENDER.T, np.ones(v.shape[:2] + (1,))], axis=2)
+    arm_space = np.einsum("fij,fvj->fvi", place, homo)[..., :3]
+    want = (arm_space[:, index, :] @ to_obj[:3, :3].T + to_obj[:3, 3]).astype(np.float32)
+    bits = rows.view(np.uint32)
+    with tempfile.TemporaryDirectory() as d:
+        for exact in (False, True):
+            path, slot, linear = pointcache.write_cache(
+                lambda: ((a, bits[a:a + 5]) for a in range(0, frames, 5)),
+                lambda r, f: cloth.cloth_positions(r, place[f], index, to_obj),
+                Path(d), f"c{int(exact)}.pc2", frames, 1.0, exact)
+            raw = np.fromfile(path, dtype="<f4", offset=32).reshape(-1, len(index), 3)
+            assert np.array_equal(raw[slot].view(np.uint32), want.view(np.uint32)), exact
+            assert len(raw) < frames or exact
+
+
+def test_long_curves_become_samples_0_1_17():
+    """A long clip's curves are stored as samples (16 bytes a frame instead of 72 a key), and every
+    whole frame evaluates to exactly what the keyed curve gave."""
+    reset()
+    obj = bpy.data.objects.new("o", None)
+    bpy.context.scene.collection.objects.link(obj)
+    c = anim.Curves(obj, "test")
+    n = 6000
+    frames = np.arange(n, dtype=np.float64) + 1
+    rng = np.random.default_rng(0)
+    values = np.cumsum(rng.normal(size=n)) * 0.01
+    values[1000:1400] = values[1000]          # a hold
+    values[2000:2100] = np.linspace(0, 1, 100)  # a straight run (reduced to its ends when keyed)
+    keyed = c.curve("location", 0, frames, values, sample_min_keys=None)
+    sampled = c.curve("location", 1, frames, values)
+    assert len(keyed.keyframe_points) > 2000 and len(keyed.sampled_points) == 0
+    assert len(sampled.keyframe_points) == 0 and len(sampled.sampled_points) == n, (
+        len(sampled.keyframe_points), len(sampled.sampled_points))
+    for f in range(-3, n + 5):
+        a, b = keyed.evaluate(f), sampled.evaluate(f)
+        assert np.float32(a).view(np.uint32) == np.float32(b).view(np.uint32), (f, a, b)
+    for f in (10.25, 1500.5, 2050.75):
+        assert abs(keyed.evaluate(f) - sampled.evaluate(f)) < 1e-6
+    # Short and straight curves stay keys.
+    line = c.curve("location", 2, frames, np.linspace(0, 1, n))
+    assert len(line.keyframe_points) == 2 and len(line.sampled_points) == 0
+    assert hasattr(bpy.ops.graph, "samples_to_keys") and hasattr(bpy.ops.graph, "keys_to_samples")
+
+
+def test_image_buffers_released_and_reloaded_unchanged_0_1_17():
+    """After each character, decoded pixels of images Blender can load again are freed; they come
+    back bit for bit, and an image edited in memory (or generated) keeps its pixels."""
+    from conftest import png_bytes
+    reset()
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "t.png"
+        path.write_bytes(png_bytes((200, 100, 50, 255), size=4))
+        img = bpy.data.images.load(str(path))
+        before = np.empty(4 * 4 * 4, dtype=np.float32)
+        img.pixels.foreach_get(before)
+        assert img.has_data
+        gen = bpy.data.images.new("gen", 4, 4)
+        gen.pixels.foreach_set(np.full(64, 0.25, dtype=np.float32))
+        edited = bpy.data.images.load(str(path), check_existing=False)
+        edited.pixels.foreach_set(np.full(64, 0.5, dtype=np.float32))
+        want_edited = np.empty(64, dtype=np.float32)
+        edited.pixels.foreach_get(want_edited)
+        assert build.release_image_buffers(bpy.data.images) == 1
+        assert not img.has_data and gen.has_data and edited.has_data
+        after = np.empty_like(before)
+        img.pixels.foreach_get(after)
+        assert np.array_equal(before.view(np.uint32), after.view(np.uint32))
+        got = np.empty(64, dtype=np.float32)
+        edited.pixels.foreach_get(got)
+        assert np.array_equal(got, want_edited) and abs(float(got[0]) - 0.5) < 0.01
+        build.trim_heap()
 
 
 _WANT = [w for w in os.environ.get("KK2B_TESTS", "").split(",")] or [""]

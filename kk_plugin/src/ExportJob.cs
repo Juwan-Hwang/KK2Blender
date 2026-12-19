@@ -285,6 +285,7 @@ namespace KK2Blender
             // 1d. Text Plugin subtitles, each drawn once with the game's font (TextExporter).
             var textEntries = new Dictionary<int, JsonObject>();
             var textNotes = new List<string>();
+            TextExporter.Prepare(objects.OfType<OCIFolder>().Select(TextExporter.Find).Where(t => t != null));
             foreach (var f in objects.OfType<OCIFolder>().OrderBy(o => o.objectInfo.dicKey))
             {
                 if (TextExporter.Find(f) == null)

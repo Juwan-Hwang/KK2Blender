@@ -14,6 +14,13 @@ namespace KK2Blender
     /// coverage (white, straight alpha): texts/text_NNN.png, with the rectangle it covers in the TextObj's
     /// space and that space relative to the folder. The add-on puts the picture on a plane there, in the
     /// text's colour. Visibility and colour per frame are sampled by SceneSampler ("folder:key:text").
+    ///
+    /// The game's fonts are dynamic: a glyph is in the font's texture only while some text has asked for
+    /// it, and asking for new glyphs can rebuild the texture, which leaves meshes built before it pointing
+    /// at the wrong places. A hidden subtitle's glyphs were never asked for, so drawn as it was it came out
+    /// with letters missing (0.1.11). So every text's glyphs are asked for first (<see cref="Prepare"/>),
+    /// and each text asks again, rebuilds its mesh and is drawn again whenever the texture was rebuilt
+    /// while it was being drawn.
     /// </summary>
     internal static class TextExporter
     {
@@ -21,6 +28,39 @@ namespace KK2Blender
         private const int Layer = 31;
         private const int PixelsPerLine = 128;
         private const int MaxSide = 8192;
+
+        private static int rebuilds;
+
+        private static void OnRebuilt(Font font)
+        {
+            rebuilds++;
+        }
+
+        /// <summary>Asks each dynamic font for every glyph its texts use, before any text is drawn.</summary>
+        public static void Prepare(IEnumerable<TextMesh> texts)
+        {
+            foreach (var text in texts)
+            {
+                Request(text);
+            }
+        }
+
+        private static void Request(TextMesh text)
+        {
+            if (text != null && text.font != null && text.font.dynamic && !string.IsNullOrEmpty(text.text))
+            {
+                text.font.RequestCharactersInTexture(text.text, text.fontSize, text.fontStyle);
+            }
+        }
+
+        /// <summary>Asks for the text's glyphs and has the TextMesh build its mesh again from the font texture as it is now.</summary>
+        private static void Refresh(TextMesh text)
+        {
+            Request(text);
+            string s = text.text;
+            text.text = "";
+            text.text = s;
+        }
 
         public static TextMesh Find(OCIFolder folder)
         {
@@ -131,6 +171,7 @@ namespace KK2Blender
             RenderTexture rt = null;
             Texture2D read = null;
             var previous = RenderTexture.active;
+            Font.textureRebuilt += OnRebuilt;
             try
             {
                 var far = new Vector3(0f, -10000f, 0f);
@@ -146,6 +187,7 @@ namespace KK2Blender
                 {
                     mat.color = Color.white;
                 }
+                Refresh(text);
                 var b = renderer.bounds;
                 float w = b.size.x, h = b.size.y;
                 if (w <= 0f || h <= 0f)
@@ -189,7 +231,18 @@ namespace KK2Blender
                 camObject.transform.rotation = Quaternion.identity;
                 rt = RenderTexture.GetTemporary(pw, ph, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
                 cam.targetTexture = rt;
-                cam.Render();
+                // Drawn again while the font texture was rebuilt in between (the mesh would point at
+                // glyphs that moved); a few tries settle it, as every glyph has been asked for by then.
+                for (int attempt = 0; attempt < 4; attempt++)
+                {
+                    Refresh(text);
+                    int before = rebuilds;
+                    cam.Render();
+                    if (rebuilds == before)
+                    {
+                        break;
+                    }
+                }
                 cam.targetTexture = null;
                 RenderTexture.active = rt;
                 read = new Texture2D(pw, ph, TextureFormat.RGBA32, false, true);
@@ -206,6 +259,7 @@ namespace KK2Blender
             }
             finally
             {
+                Font.textureRebuilt -= OnRebuilt;
                 RenderTexture.active = previous;
                 if (rt != null)
                 {

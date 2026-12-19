@@ -263,3 +263,17 @@ character, garment or chain after import and back, without re-importing:
   a textured sprite (colour over lifetime through Particle Info). Show and hide per emitter.
 
 These read the export folder (scene["kk2b_folder"]) when switched on the first time.
+
+## Point caches written on import (0.1.17)
+
+Import All writes the per-vertex channels (`item:<key>:skin:<n>` and `cloth:<path>`) as .pc2 point
+caches next to the export: `blender_cache/<mesh>_<item key>.pc2` for props, `cache/<character>_<mesh>.pc2`
+for cloth. A channel is read a block of frames at a time (track segments and xor4 chunks are never
+decoded whole) and each distinct pose is written once, compared bit for bit. When every frame has its
+own pose the cache has one sample per frame and the Mesh Cache modifier plays it by scene frame, as
+before. Otherwise the modifier plays "Custom" with `eval_frame` keyed per frame (CONSTANT across holds
+and jumps, LINEAR with a key on every frame where neighbouring frames sit on neighbouring samples), so
+every whole frame reads exactly its pose. Imported with motion blur on, each run of frames that move
+every frame reads consecutive samples (stored again where needed), so sub-frames blend as with one
+sample per frame; otherwise samples are stored in the order frames first reach them, and a frame
+reached by a jump (a loop starting over) is not blended with the frame before it.

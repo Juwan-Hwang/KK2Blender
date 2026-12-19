@@ -271,10 +271,23 @@ def lut_images(folder_path, look_info: dict | None) -> list:
 
 # --- the whole tree -------------------------------------------------------------------------------
 
-def apply(effects: dict | None, extra_bloom: float = 0.0, folder=None, frame_start: int = 1, log=print, mist: bool = True):
+# Scene exposure before the grading, in stops. The game's grading here is steep (the PA-15 scene's
+# stack and Amplify LUTs take linear 0.1 to black and 0.7 to near white), so where the characters come
+# out brighter than in the game, white hair and pale skin clip to white. Measured on the PA-15 scene
+# (2026-12-19) against an in-game screenshot of the same shot: skin, hair and the masked face match the
+# game at 0.4-0.7 of the render's brightness, so one stop down by default; the import option changes it.
+DEFAULT_EXPOSURE = -1.0
+
+
+def apply(effects: dict | None, extra_bloom: float = 0.0, folder=None, frame_start: int = 1, log=print, mist: bool = True,
+          vignette: bool = False, exposure: float = DEFAULT_EXPOSURE):
     """Builds the compositor group for the scene. `extra_bloom` is the lighting preset's own bloom,
     used when Studio's bloom is off. `folder` (an ExportFolder) brings the 0.1.8 per-frame look.
-    `mist` False leaves Studio's fog out (a volumetric fog takes its place)."""
+    `mist` False leaves Studio's fog out (a volumetric fog takes its place). `vignette` keeps the
+    scene's vignettes (Studio's and the post processing stack's); off by default: the ellipse the
+    compositor draws for them darkens the frame's edges much more than the game's, a hard dark oval
+    where the game shows a barely visible falloff (user, 2026-12-19: drop it). `exposure` (stops)
+    scales the render before everything else (DEFAULT_EXPOSURE)."""
     scene = bpy.context.scene
     effects = effects or {}
     ch = look.channels(folder.scene_tracks) if folder is not None else None
@@ -284,7 +297,10 @@ def apply(effects: dict | None, extra_bloom: float = 0.0, folder=None, frame_sta
         log(n)
     bloom = _enabled(effects, "bloom")
     fog = _enabled(effects, "fog") if mist else None
-    vignette = _enabled(effects, "vignette")
+    keep_vignette = vignette
+    vignette = _enabled(effects, "vignette") if keep_vignette else None
+    if not keep_vignette and (_enabled(effects, "vignette") or pp.get("Vignette")):
+        log("vignette left out (the import option Scene vignette keeps it)")
     images = lut_images(folder.path, look_info) if folder is not None else []
     weights = identity = None
     if ch is not None and images:
@@ -297,7 +313,8 @@ def apply(effects: dict | None, extra_bloom: float = 0.0, folder=None, frame_sta
         idx = int(lut_ref.get("lut", -1))
         if 0 <= idx < len(images) and images[idx] is not None:
             pp_lut = (idx, float(cg.get("ldrLutContribution") or 0))
-    wanted = (bloom or fog or vignette or extra_bloom > 0 or beams is not None or pp
+    wanted = (bloom or fog or vignette or extra_bloom > 0 or beams is not None
+              or any(k != "Vignette" or keep_vignette for k in pp)
               or (weights is not None and np.any(weights > 1e-6)))
     if not wanted:
         if getattr(scene, "compositing_node_group", None) is not None and scene.compositing_node_group.name == GROUP_NAME:
@@ -317,6 +334,8 @@ def apply(effects: dict | None, extra_bloom: float = 0.0, folder=None, frame_sta
     layers.location = (-600, 0)
     out = nodes.new("NodeGroupOutput")
     current = layers.outputs["Image"]
+    if abs(float(exposure)) > 1e-6:
+        current = _exposure(b, current, float(exposure))
 
     if fog:
         world = scene.world or bpy.data.worlds.new("KK2Blender World")
@@ -383,7 +402,7 @@ def apply(effects: dict | None, extra_bloom: float = 0.0, folder=None, frame_sta
     if strength > 0 and pp_bloom:
         current = add_bloom(current)
 
-    pv = pp.get("Vignette")
+    pv = pp.get("Vignette") if keep_vignette else None
     if pv:
         mask = b.node("CompositorNodeEllipseMask", y=-250)
         smooth = float(pv.get("smoothness") or 0.2)
@@ -461,6 +480,15 @@ def apply(effects: dict | None, extra_bloom: float = 0.0, folder=None, frame_sta
     links.new(current, out.inputs[0])
     scene.compositing_node_group = tree
     return tree
+
+
+def _exposure(b: _Builder, current, stops: float):
+    """The colour times 2^stops, alpha kept."""
+    rgb, alpha = _separate(b, current)
+    scale = 2.0 ** stops
+    out = _combine(b, [b.math("MULTIPLY", c, scale, y=-150 * i) for i, c in enumerate(rgb)], alpha)
+    b.x += 250
+    return out
 
 
 def apply_ambient_occlusion(effects: dict | None, folder=None):

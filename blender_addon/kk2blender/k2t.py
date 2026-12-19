@@ -43,9 +43,8 @@ class ChannelInfo:
     size: int = 0
 
 
-def _xor4_decode(buf, at: int, count: int, width: int) -> np.ndarray:
-    """(count, width) uint32 bits from xor4 chunks starting at byte `at` of buf."""
-    out = np.empty((count, width), dtype=np.uint32)
+def _xor4_chunks(buf, at: int, count: int, width: int):
+    """Yields the (n, width) uint32 bits of each xor4 chunk starting at byte `at` of buf, in order."""
     prev = np.zeros(width, dtype=np.uint32)
     done = 0
     while done < count:
@@ -71,13 +70,45 @@ def _xor4_decode(buf, at: int, count: int, width: int) -> np.ndarray:
                 if int(mask.sum()) != lengths[p]:
                     raise TrackFileError("xor4 plane doesn't match its bitmap")
                 x[mask] |= nz.astype(np.uint32) << np.uint32(8 * p)
-            bits = np.bitwise_xor.accumulate(x.reshape(n, width), axis=0) ^ prev
+                del mask
+            bits = np.bitwise_xor.accumulate(x.reshape(n, width), axis=0)
+            del x
+            bits ^= prev
         else:
             raise TrackFileError(f"unknown xor4 chunk mode {mode}")
-        out[done:done + n] = bits
         prev = bits[-1].copy()
         done += n
+        yield bits
+
+
+def _xor4_decode(buf, at: int, count: int, width: int) -> np.ndarray:
+    """(count, width) uint32 bits from xor4 chunks starting at byte `at` of buf."""
+    out = np.empty((count, width), dtype=np.uint32)
+    done = 0
+    for bits in _xor4_chunks(buf, at, count, width):
+        out[done:done + len(bits)] = bits
+        done += len(bits)
     return out
+
+
+# The bits np.float32(np.nan) has: what full() puts where a channel has no record.
+NAN_BITS = np.uint32(0x7FC00000)
+
+# Rows per block when a channel is streamed: about 64 MB of records, at least one row.
+BLOCK_BYTES = 64 << 20
+
+
+def block_rows(width: int) -> int:
+    return max(1, BLOCK_BYTES // max(1, width * 4))
+
+
+def _filled(first: int, n: int, width: int, value, rows: int):
+    """(first_frame, block) blocks of `n` rows that all hold `value`'s bits."""
+    at = 0
+    while at < n:
+        k = min(rows, n - at)
+        yield first + at, np.full((k, width), value, dtype=np.uint32)
+        at += k
 
 
 @dataclass
@@ -133,6 +164,52 @@ class TrackFile:
     def present(self, name: str) -> np.ndarray:
         """(frame_count,) bool: frames where the channel has a real record."""
         return ~np.isnan(self.full(name)).all(axis=1)
+
+    def record_blocks(self, name: str, limit: int, rows: int):
+        """The channel's first `limit` stored records as (n, width) uint32 blocks of at most `rows`
+        rows, in order (a constant channel's record repeated). Blocks may be read-only views."""
+        ch = self.channels[name]
+        limit = min(limit, ch.count)
+        if limit <= 0:
+            return
+        if ch.constant:
+            one = np.frombuffer(self._data, dtype="<u4", count=ch.width, offset=ch.offset)
+            for at in range(0, limit, rows):
+                yield np.broadcast_to(one, (min(rows, limit - at), ch.width))
+        elif ch.encoding == "raw":
+            whole = np.frombuffer(self._data, dtype="<u4", count=ch.count * ch.width,
+                                  offset=ch.offset).reshape(ch.count, ch.width)
+            for at in range(0, limit, rows):
+                yield whole[at:min(limit, at + rows)]
+        elif ch.encoding == "xor4":
+            done = 0
+            for bits in _xor4_chunks(self._data, ch.offset, ch.count, ch.width):
+                for at in range(0, len(bits), rows):
+                    take = min(rows, len(bits) - at, limit - done)
+                    if take <= 0:
+                        return
+                    yield bits[at:at + take]
+                    done += take
+                if done >= limit:
+                    return
+        else:
+            raise TrackFileError(f"{self.path}: channel {name} has unknown encoding {ch.encoding}")
+
+    def iter_bits(self, name: str, rows: int | None = None):
+        """(first_frame, (n, width) uint32) blocks covering every frame in order: exactly the bits
+        full() holds, without holding the whole channel at once (a long clip's prop or cloth
+        channel can be tens of gigabytes decoded)."""
+        ch = self.channels[name]
+        rows = rows or block_rows(ch.width)
+        n = self.frame_count
+        a = min(ch.start, n)
+        e = max(a, min(n, ch.start + ch.count))
+        yield from _filled(0, a, ch.width, NAN_BITS, rows)
+        at = a
+        for block in self.record_blocks(name, e - a, rows):
+            yield at, block
+            at += len(block)
+        yield from _filled(e, n - e, ch.width, NAN_BITS, rows)
 
 
 def _parse_header(path, text: bytes) -> dict:
@@ -261,6 +338,27 @@ class SegmentedTrack:
 
     def full(self, name: str) -> np.ndarray:
         return self.full_bits(name).view(np.float32)
+
+    def iter_bits(self, name: str, rows: int | None = None):
+        """(first_frame, (n, width) uint32) blocks covering every frame in order: the bits
+        full_bits() holds, one segment's records at a time."""
+        ch = self.channels[name]
+        rows = rows or block_rows(ch.width)
+        started = False
+        for p, off in zip(self.parts, self.offsets):
+            c = p.channels.get(name)
+            if c is None:
+                yield from _filled(off, p.frame_count, ch.width, PAD_BITS if started else NAN_BITS, rows)
+                continue
+            # Frames of the segment before its records: padding, except in the channel's first segment.
+            pre = min(c.start, p.frame_count)
+            yield from _filled(off, pre, ch.width, PAD_BITS if started else NAN_BITS, rows)
+            started = True
+            at = pre
+            for block in p.record_blocks(name, p.frame_count - pre, rows):
+                yield off + at, block
+                at += len(block)
+            yield from _filled(off + at, p.frame_count - at, ch.width, PAD_BITS, rows)
 
     def raw(self, name: str) -> np.ndarray:
         ch = self.channels[name]

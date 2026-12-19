@@ -11,6 +11,13 @@ import numpy as np
 
 _INTERP = {}
 
+# A linear curve with at least this many keys is stored as samples, one value per frame (what the Graph
+# Editor's "Keys to Samples" makes; "Samples to Keys" turns it back): a sample takes 16 bytes and a key 72,
+# and a long clip's bones are tens of millions of keys. Blender plays a sample exactly on its frame and
+# blends neighbouring samples in between, so every frame shows what the keys showed.
+SAMPLE_MIN_KEYS = 2000
+_SAMPLE_BYTES, _KEY_BYTES = 16, 72
+
 
 def _interp_value(name: str) -> int:
     if name not in _INTERP:
@@ -55,9 +62,11 @@ class Curves:
         return self._groups[name]
 
     def curve(self, data_path: str, index: int, frames: np.ndarray, values: np.ndarray, group: str = "",
-              interpolation: str = "LINEAR", simplify: bool = True, eps: float = 1e-6):
+              interpolation: str = "LINEAR", simplify: bool = True, eps: float = 1e-6,
+              sample_min_keys: int | None = SAMPLE_MIN_KEYS):
         """Keys `values` at `frames`. A curve that never changes gets one key; otherwise keys where the
-        value changes, and the frames around each change, so a linear curve still holds steps."""
+        value changes, and the frames around each change, so a linear curve still holds steps. A linear
+        curve left with `sample_min_keys` keys or more becomes samples (SAMPLE_MIN_KEYS)."""
         values = np.asarray(values, dtype=np.float64)
         frames = np.asarray(frames, dtype=np.float64)
         keep = np.isfinite(values)
@@ -78,7 +87,43 @@ class Curves:
         kp.foreach_set("co", co)
         kp.foreach_set("interpolation", [_interp_value(interpolation)] * len(values))
         fc.update()
+        if sample_min_keys is not None and interpolation == "LINEAR" and len(values) >= sample_min_keys:
+            to_samples(fc, frames)
         return fc
+
+
+    def keys(self, data_path: str, index: int, frames, values, linear, group: str = ""):
+        """Keys exactly as given, no reduction: `linear[i]` says whether key i blends into the next
+        one (LINEAR) or holds until it (CONSTANT)."""
+        frames = np.asarray(frames, dtype=np.float64)
+        values = np.asarray(values, dtype=np.float64)
+        fc = self.fcurves.new(data_path, index=index)
+        g = self._group(group)
+        if g is not None:
+            fc.group = g
+        kp = fc.keyframe_points
+        kp.add(len(values))
+        co = np.empty(len(values) * 2, dtype=np.float32)
+        co[0::2] = frames
+        co[1::2] = values
+        kp.foreach_set("co", co)
+        lin, const = _interp_value("LINEAR"), _interp_value("CONSTANT")
+        kp.foreach_set("interpolation", [lin if x else const for x in np.asarray(linear, dtype=bool)])
+        fc.update()
+        return fc
+
+
+def to_samples(fc, frames) -> bool:
+    """Turns a keyed curve on whole frames into samples over its keyed range, when that is smaller."""
+    first, last = float(frames[0]), float(frames[-1])
+    if first != int(first) or last != int(last) or not np.array_equal(frames, np.round(frames)):
+        return False
+    if (last - first + 1) * _SAMPLE_BYTES >= len(frames) * _KEY_BYTES:
+        return False
+    fc.convert_to_samples(int(first), int(last) + 1)  # the end frame is not included
+    if len(fc.sampled_points) != int(last) - int(first) + 1:
+        raise RuntimeError(f"{fc.data_path}: expected {int(last) - int(first) + 1} samples, got {len(fc.sampled_points)}")
+    return True
 
 
 def _reduce(frames: np.ndarray, values: np.ndarray, eps: float, constant: bool):

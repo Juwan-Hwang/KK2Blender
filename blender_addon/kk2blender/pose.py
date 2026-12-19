@@ -74,7 +74,14 @@ def posed_matrices(baked_unity_rows: np.ndarray, rest_blender: np.ndarray, matri
 
 def basis_matrices(posed: dict[str, np.ndarray], parents: dict[str, str | None],
                    matrix_local: dict[str, np.ndarray], frames: int) -> dict[str, np.ndarray]:
-    """Blender's matrix_basis for each bone in `posed`, from armature-space posed matrices.
+    """Blender's matrix_basis for each bone in `posed` (iter_basis_matrices, all at once)."""
+    return dict(iter_basis_matrices(posed, parents, matrix_local, frames))
+
+
+def iter_basis_matrices(posed: dict[str, np.ndarray], parents: dict[str, str | None],
+                        matrix_local: dict[str, np.ndarray], frames: int):
+    """(bone, matrix_basis) for each bone in `posed`, in its order, from armature-space posed matrices;
+    one bone at a time, so a long clip's skeleton never holds every bone's basis at once.
 
     Blender poses a bone as P = P_parent @ inv(L_parent) @ L @ basis (full scale inheritance), so
     basis = inv(L) @ L_parent @ inv(P_parent) @ P. A parent without baked data is taken to follow its
@@ -96,15 +103,13 @@ def basis_matrices(posed: dict[str, np.ndarray], parents: dict[str, str | None],
         resolved[name] = pp @ safe_inv(matrix_local[parent]) @ matrix_local[name]
         return resolved[name]
 
-    out = {}
     for name, p in posed.items():
         parent = parents.get(name)
         lin = safe_inv(matrix_local[name])
         if parent is None:
-            out[name] = lin @ p
+            yield name, lin @ p
         else:
-            out[name] = lin @ matrix_local[parent] @ safe_inv(pose_of(parent)) @ p
-    return out
+            yield name, lin @ matrix_local[parent] @ safe_inv(pose_of(parent)) @ p
 
 
 def fill_gaps(rows: np.ndarray) -> np.ndarray:

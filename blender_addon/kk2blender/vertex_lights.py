@@ -15,7 +15,11 @@ diffuse times
 (KKPVertexLights.cginc and the *VertFrag.cginc files of xukmi/KKShadersPlus, MIT; this is a
 re-implementation of the behaviour in Blender nodes, no code is copied). Unity's attenuation
 1 / (1 + 25 d^2 / range^2) only gates the light (`smoothstep(0.04, 0.041, atten)`), so a light reaches
-everything within its range at full strength. A spot light in a vertex slot is drawn as a point light.
+everything within its range at full strength. Unity fills the vertex slots with point lights only (a
+spot light that isn't drawn per pixel goes to the spherical harmonics, which xukmi's shaders don't read,
+and they have no per-pixel pass for extra lights), so Studio's spot lights don't light these materials.
+Before 0.1.17 the add-on put spot lights in the slots too: the PA-15 scene's white spot light nearly
+doubled every lit xukmi surface, and white hair and pale skin clipped to white after the grading.
 
 The bake had a white main light of intensity 1 and no other light, so the game's colour on a frame is
 the bake times
@@ -124,6 +128,12 @@ def light_rows(data: np.ndarray) -> dict:
     on = np.nan_to_num(data[:, 18]) > 0.5 if data.shape[1] > 18 else np.ones(len(data), dtype=bool)
     col = srgb_to_linear(data[:, 12:15]) * np.nan_to_num(data[:, 15])[:, None] * on[:, None]
     return {"col": col, "atten": unity_atten0(np.nan_to_num(data[:, 16], nan=10.0))}
+
+
+def takes_slot(meta: dict) -> bool:
+    """Whether a baked light can sit in Unity's vertex light slots: Studio's and the map's point lights
+    (Unity puts no spot or directional light there)."""
+    return meta.get("type", "point") == "point" and meta.get("owner") in ("studio_light", "map")
 
 
 def pick_slots(lights: list[dict], slots: int = SLOTS) -> list[dict]:
@@ -355,7 +365,7 @@ def key_scene(scene, tracks, frame_start: int, log=print) -> int:
                 main = rows["col"]
                 main_to = main_dir(data)
             continue
-        if meta.get("type", "point") not in ("point", "spot") or meta.get("owner") not in ("studio_light", "map"):
+        if not takes_slot(meta):
             continue
         m = space.unity_to_blender(space.rows_to_matrices(data[:, :12]))
         rows["pos"] = np.asarray(m)[:, :3, 3]

@@ -18,10 +18,21 @@ from pathlib import Path
 import bpy
 import numpy as np
 
-from . import pose, space
+from . import pointcache, pose, space
 
 MESH_ATTR = "_KK_MESH"
 VERTEX_ATTR = "_KK_VERTEX"
+
+
+def cloth_positions(rows, place, index, to_obj):
+    """Baked cloth rows (frames, vertices * 3, in the renderer's Unity space) and the renderer's
+    matrices those frames (Blender space, root-relative) to the cloth object's vertex positions."""
+    verts = np.asarray(rows).reshape(len(rows), -1, 3).astype(np.float64)
+    # Game vertex positions in the armature's space: renderer matrix (root-relative) @ vertex.
+    homo = np.concatenate([verts @ space.UNITY_TO_BLENDER.T, np.ones(verts.shape[:2] + (1,))], axis=2)
+    arm_space = np.einsum("fij,fvj->fvi", place, homo)[..., :3]
+    pts = arm_space[:, index, :] @ to_obj[:3, :3].T + to_obj[:3, 3]
+    return pts.astype(np.float32)
 
 
 def write_pc2(path: Path, frames: np.ndarray, start: float = 1.0, rate: float = 1.0):
@@ -87,7 +98,7 @@ def _split(obj, ordinal):
     return new[0] if new else None
 
 
-def apply(bake, export_folder: Path, frame_start: int, simulate: bool = False):
+def apply(bake, export_folder: Path, frame_start: int, simulate: bool = False, exact_subframes: bool = False):
     """Cloth caches for every cloth mesh of one character (bake: character.CharacterBake).
 
     Every Unity cloth mesh is also listed on the armature (physics.CLOTH_INFO), so the experimental
@@ -122,29 +133,31 @@ def apply(bake, export_folder: Path, frame_start: int, simulate: bool = False):
             if ch not in settings:
                 bake.log(f"cloth {mesh_id}: no baked cloth for it")
             continue
-        verts = pose.fill_gaps(tracks.full(ch)).reshape(bake.n, -1, 3).astype(np.float64)
         place = space.unity_to_blender(space.rows_to_matrices(pose.fill_gaps(tracks.full(bone))))
-        # Game vertex positions in the armature's space: renderer matrix (root-relative) @ vertex.
-        homo = np.concatenate([verts @ space.UNITY_TO_BLENDER.T, np.ones(verts.shape[:2] + (1,))], axis=2)
-        arm_space = np.einsum("fij,fvj->fvi", place, homo)[..., :3]
+        width = tracks.channels[ch].width
         for obj in [o for o in bake.ch.parts() if o.type == "MESH"]:
             target = _split(obj, int(info.get("ordinal", -1)))
             if target is None:
                 continue
             index = _attr(target.data, VERTEX_ATTR)
-            if index is None or index.max() >= verts.shape[1]:
+            if index is None or index.max() >= width // 3:
                 bake.log(f"cloth {mesh_id}: vertex map doesn't fit the bake")
                 continue
             # Object space: the object hangs under the armature, fixed relative to it.
             to_obj = np.array(target.matrix_world.inverted() @ arm.matrix_world)
-            pts = arm_space[:, index, :] @ to_obj[:3, :3].T + to_obj[:3, 3]
-            cache = write_cache(cache_dir, f"{bake.ch.key}_{mesh_id}.pc2", pts.astype(np.float32), float(frame_start))
+            # Streamed a block of frames at a time (a long clip's cloth is gigabytes decoded).
+            cache, slot, linear = pointcache.write_cache(
+                lambda ch=ch: tracks.iter_bits(ch),
+                lambda rows, frames, index=index, to_obj=to_obj: cloth_positions(rows, place[frames], index, to_obj),
+                cache_dir, f"{bake.ch.key}_{mesh_id}.pc2", tracks.frame_count, float(frame_start), exact_subframes)
             mod = target.modifiers.new("KK2Blender cloth", "MESH_CACHE")
             mod.cache_format = "PC2"
             mod.filepath = str(cache)
             mod.frame_start = float(frame_start)
             mod.deform_mode = "OVERWRITE"
             mod.forward_axis, mod.up_axis = "POS_Y", "POS_Z"
+            from . import staging
+            staging.play_cache(target, mod, slot, linear, frame_start)
             # Right after the armature, before outlines and the rest.
             arm_mod = next((i for i, m in enumerate(target.modifiers) if m.type == "ARMATURE"), None)
             if arm_mod is not None:

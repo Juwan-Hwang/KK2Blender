@@ -96,7 +96,7 @@ the other), EEVEE no longer paints one copy's clipped pixels over the other as a
 copies after the first are lifted a fraction of a millimetre apart. Re-import the scene to get it; no
 new export is needed.
 
-**Studio's lights and hidden hair parts** (add-on 0.1.15): Studio's point and spot lights now tint
+**Studio's lights and hidden hair parts** (add-on 0.1.15): Studio's point lights now tint
 characters drawn with xukmi's shaders as in the game (a purple light gives purple-pink undersides), and a
 hair part the game hides no longer leaves its black outline behind across the face. Re-import the scene
 to get it; no new export is needed.
@@ -105,6 +105,28 @@ to get it; no new export is needed.
 metal headphone frame, chrome trims) now show their matcap as the game does: a lit metal sphere picture
 looked up by the view, unlit, instead of KKBP's one flat average colour, which the grading took to black.
 Re-import the scene to get it; no new export is needed.
+
+**Long clips** (add-on 0.1.17): animated props and Unity cloth are no longer decoded whole. Their
+per-vertex channels are streamed a block of frames at a time into the point cache, and each distinct
+pose is stored once (a prop that loops, holds or sits hidden repeats a few poses for thousands of
+frames); a keyed frame number on the Mesh Cache modifier plays each frame's pose, so every frame
+shows exactly the positions it did before. A ten-minute scene that needed over 29 GB of memory (and
+would have written about 70 GB of caches) now imports in a few gigabytes with a few gigabytes of
+caches. With motion blur switched on at import the caches are laid out so blur between any two
+frames is as before; otherwise a frame where a loop starts over shows without blur from the frame
+before. Re-import the scene to get it; no new export is needed.
+
+**Brightness, vignette, sound, subtitles** (add-on 0.1.17, Studio 0.1.12): Studio's spot lights no
+longer brighten characters drawn with xukmi's shaders. Unity hands those shaders point lights only, so a
+spot light never reached them in the game; the add-on had counted it, which nearly doubled every lit
+surface and clipped white hair and pale skin to white after the grading. The scene's vignette is left
+out by default (Blender's version drew a hard dark oval where the game shows a barely visible falloff);
+the import option Scene vignette keeps it. `tools/audio_mix.py` renders the scene's sound to a WAV the
+way the sequencer strips play it, for any stretch of frames, so a part of a long clip rendered on its
+own carries the sound the whole timeline has there. Studio 0.1.12 asks the game's dynamic font for every
+subtitle glyph before drawing the subtitles and draws a subtitle again if the font texture was rebuilt
+meanwhile: with 0.1.11 letters such as W, u, v, y, apostrophes and some kana could be missing. Re-import
+for the add-on fixes; subtitles need a new export with Studio 0.1.12.
 
 ## Known gaps
 
