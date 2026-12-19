@@ -1635,6 +1635,32 @@ def test_image_buffers_released_and_reloaded_unchanged_0_1_17():
         build.trim_heap()
 
 
+def test_props_follow_scene_light_0_1_17():
+    from kk2blender import toon
+    for name in (toon.GROUP, toon.GROUP + " (0.1.7)"):
+        g = bpy.data.node_groups.get(name)
+        if g is not None:
+            bpy.data.node_groups.remove(g)
+    mat = bpy.data.materials.new("scene light prop")
+    mat.use_nodes = True
+    toon.apply(mat)
+    g = bpy.data.node_groups[toon.GROUP]
+    assert tuple(g.nodes[toon.SCENE_LIGHT].outputs[0].default_value)[:3] == (1, 1, 1)
+    lv = toon.set_scene_light([0.318, 0.3405, 0.3885, 1.5], log=lambda *a: None)
+    assert abs(lv[0] - 0.477) < 1e-6
+    assert abs(g.nodes[toon.SCENE_LIGHT].outputs[0].default_value[2] - 0.58275) < 1e-5
+    # a group from an older add-on (no scene light node) is upgraded in place
+    for n in [n for n in g.nodes if n.name.startswith(toon.SCENE_LIGHT)]:
+        g.nodes.remove(n)
+    emit = next(x for x in g.nodes if x.type == "EMISSION" and not x.inputs["Color"].is_linked)
+    mix = next(x for x in g.nodes if x.type == "MIX" and x.blend_type == "MULTIPLY" and x.inputs[6].is_linked
+               and x.inputs[6].links[0].from_node.type == "GROUP_INPUT")
+    g.links.new(mix.outputs[2], emit.inputs["Color"])
+    assert toon.set_scene_light([0.2, 0.2, 0.2], log=lambda *a: None) == (0.2, 0.2, 0.2)
+    assert g.nodes.get(toon.SCENE_LIGHT) is not None
+    assert toon.set_scene_light(None, log=lambda *a: None) is None
+
+
 _WANT = [w for w in os.environ.get("KK2B_TESTS", "").split(",")] or [""]
 TESTS = [v for k, v in sorted(globals().items())
          if k.startswith("test_") and any(w in k for w in _WANT)]  # KK2B_TESTS: run a subset (comma-separated)

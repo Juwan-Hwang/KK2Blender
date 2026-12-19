@@ -264,6 +264,13 @@ character, garment or chain after import and back, without re-importing:
 
 These read the export folder (scene["kk2b_folder"]) when switched on the first time.
 
+Look options (0.1.17, Import All): "Props follow the scene's light" (on) sets the toon group's
+`KK2B scene light` colour to `effects.ambient` rgb x intensity (clamped to 1; Light Cancel bypasses it);
+"Scene exposure" (0 stops) before the grading; "Subtitles with a Blender font" (off) ignores the
+export's text pictures. The board script `kk2b_render_chunk.py` applies the first two to an imported
+blend with `refresh_look 1` / `exposure <stops>` (`prop_light 0` skips the scene light) and rewrites the
+subtitles with `text_font 1`.
+
 ## Point caches written on import (0.1.17)
 
 Import All writes the per-vertex channels (`item:<key>:skin:<n>` and `cloth:<path>`) as .pc2 point

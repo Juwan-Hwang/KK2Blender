@@ -26,7 +26,9 @@ class Extras:
     shutter: float = 0.5
     volumetric_fog: bool = False
     scene_vignette: bool = False      # Studio's / the post processing stack's vignette (off: dropped)
-    exposure: float = -1.0            # stops before the grading (effects.DEFAULT_EXPOSURE)
+    prop_scene_light: bool = True     # props and maps lit at Unity's ambient level (toon.set_scene_light)
+    exposure: float = 0.0             # stops before the grading (effects.DEFAULT_EXPOSURE)
+    subtitle_font: bool = False       # Text Plugin subtitles with a Blender font instead of the export's pictures
 
     def any(self) -> bool:
         return any((self.simulate_cloth, self.simulate_bones, self.particles, self.subdivision, self.motion_blur,
@@ -135,9 +137,15 @@ def import_scene(path, lighting_preset="soft", render_preset="final", import_cha
     toon_globals = look.toon_globals(look_channels, effects_info)
     staging.build_items(folder, FRAME_START, stage, log=report.info, toon_globals=toon_globals,
                         exact_subframes=extras.motion_blur)
+    if extras.prop_scene_light:
+        try:
+            from . import toon
+            toon.set_scene_light(effects_info.get("ambient") if effects_info else None, log=report.info)
+        except Exception as e:
+            report.warn(f"props' scene light not set: {e}")
     try:
         from . import texts
-        texts.build(folder, FRAME_START, stage, log=report.warn)
+        texts.build(folder, FRAME_START, stage, log=report.warn, pictures=not extras.subtitle_font)
     except Exception as e:  # subtitles are a nicety; never lose the scene over them
         report.warn(f"Text Plugin texts not built: {e}")
     from . import item_state

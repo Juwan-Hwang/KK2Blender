@@ -148,8 +148,12 @@ def _needs_cjk(s: str) -> bool:
     return any(ord(ch) > 0x2E7F for ch in s)
 
 
+FONT_DIRS_ENV = "KK2BLENDER_FONTS"  # extra font folders (os.pathsep separated), searched first
+
+
 def _font_file(name: str, text: str):
-    dirs = [os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"),
+    extra = [d for d in os.environ.get(FONT_DIRS_ENV, "").split(os.pathsep) if d]
+    dirs = extra + [os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"),
             os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "Windows", "Fonts"),
             "/usr/share/fonts/opentype/noto", "/usr/share/fonts/truetype/noto", "/usr/share/fonts"]
     wanted = list(_CJK_FALLBACK) if _needs_cjk(text) else []
@@ -248,9 +252,11 @@ def _font_object(name: str, t: dict, log):
     return obj, rot
 
 
-def build(folder, frame_start: int, collection, log=print) -> list:
+def build(folder, frame_start: int, collection, log=print, pictures: bool = True) -> list:
     """Text objects for the export's Text Plugin texts, keyed with their folder's transform and, with
-    exporter 0.1.11, the text's own visibility and colour."""
+    exporter 0.1.11, the text's own visibility and colour. `pictures` False writes every text with a
+    Blender font even where the export drew it (the Studio plugin 0.1.11 and 0.1.12 drew subtitles set
+    at a large font size with glyphs missing); they still show on their frames, in their colour."""
     import bpy
     from . import anim, pose, space
     found = from_folders(folder.scene.get("folders") or [])
@@ -280,6 +286,8 @@ def build(folder, frame_start: int, collection, log=print) -> list:
             image = bpy.data.images.load(str(folder.path / pic), check_existing=True)
             image.colorspace_settings.name = "Non-Color"
             image.alpha_mode = "STRAIGHT"
+        if not pictures:
+            image = None
         if image is not None and isinstance(exp.get("rect"), list):
             obj = bpy.data.objects.new(name, _plane(name, exp["rect"]))
             extra = np.eye(4)
@@ -313,8 +321,27 @@ def build(folder, frame_start: int, collection, log=print) -> list:
             curves.curve("hide_render", 0, frames, fh, group="Visibility", interpolation="CONSTANT")
             curves.curve("hide_viewport", 0, frames, fh, group="Visibility", interpolation="CONSTANT")
         made.append(obj)
-    if legacy:
+    if legacy and not pictures:
+        log(f"{legacy} Text Plugin texts were written with a Blender font (as asked)")
+    elif legacy:
         log(f"{legacy} Text Plugin texts were written with a Blender font and left hidden: this export doesn't "
             f"record when the plugin shows each one; re-export with the Studio plugin 0.1.11 to get them drawn "
             f"with the game's font and shown on their frames")
     return made
+
+
+def rebuild(folder, frame_start: int, log=print, pictures: bool = True) -> list:
+    """Replaces the scene's Text Plugin texts (an imported blend's) with new ones, e.g. written with a
+    Blender font instead of the export's pictures."""
+    import bpy
+    olds = [o for o in bpy.data.objects if "kk2b_text" in o.keys()]
+    collection = olds[0].users_collection[0] if olds and olds[0].users_collection else bpy.context.scene.collection
+    for o in olds:
+        data, mats = o.data, [m for m in getattr(o.data, "materials", []) if m is not None]
+        bpy.data.objects.remove(o)
+        if data is not None and data.users == 0:
+            (bpy.data.meshes if isinstance(data, bpy.types.Mesh) else bpy.data.curves).remove(data)
+        for m in mats:
+            if m.users == 0:
+                bpy.data.materials.remove(m)
+    return build(folder, frame_start, collection, log=log, pictures=pictures)

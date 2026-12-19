@@ -17,10 +17,13 @@ namespace KK2Blender
     ///
     /// The game's fonts are dynamic: a glyph is in the font's texture only while some text has asked for
     /// it, and asking for new glyphs can rebuild the texture, which leaves meshes built before it pointing
-    /// at the wrong places. A hidden subtitle's glyphs were never asked for, so drawn as it was it came out
-    /// with letters missing (0.1.11). So every text's glyphs are asked for first (<see cref="Prepare"/>),
-    /// and each text asks again, rebuilds its mesh and is drawn again whenever the texture was rebuilt
-    /// while it was being drawn.
+    /// at the wrong places. Subtitles are set at a huge font size (500 in the PA-15 scene) and a tiny
+    /// character size, so one text's glyphs alone nearly fill the largest texture the font can have; asked
+    /// for at that size they don't fit and come out missing or as other glyphs (0.1.11 and 0.1.12, which
+    /// asked for every text's glyphs at once and made it worse). The picture only needs
+    /// <see cref="PixelsPerLine"/> pixels a line, so each text is drawn at that font size, with its
+    /// character size raised to match (the geometry is the same), asks for its own glyphs only, and is
+    /// drawn again whenever the texture was rebuilt while it was being drawn.
     /// </summary>
     internal static class TextExporter
     {
@@ -28,21 +31,14 @@ namespace KK2Blender
         private const int Layer = 31;
         private const int PixelsPerLine = 128;
         private const int MaxSide = 8192;
+        /// <summary>The font size a text is drawn at (one glyph texel per output pixel), at most.</summary>
+        internal const int DrawFontSize = PixelsPerLine;
 
         private static int rebuilds;
 
         private static void OnRebuilt(Font font)
         {
             rebuilds++;
-        }
-
-        /// <summary>Asks each dynamic font for every glyph its texts use, before any text is drawn.</summary>
-        public static void Prepare(IEnumerable<TextMesh> texts)
-        {
-            foreach (var text in texts)
-            {
-                Request(text);
-            }
         }
 
         private static void Request(TextMesh text)
@@ -60,6 +56,23 @@ namespace KK2Blender
             string s = text.text;
             text.text = "";
             text.text = s;
+        }
+
+        /// <summary>The size a TextMesh's font size stands for (0: the font's own).</summary>
+        private static int EffectiveSize(Font font, int fontSize)
+        {
+            return fontSize > 0 ? fontSize : (font != null && font.fontSize > 0 ? font.fontSize : 16);
+        }
+
+        /// <summary>The font size to draw a dynamic font's text at: its own, capped at <see cref="DrawFontSize"/>.</summary>
+        private static int DrawSize(Font font, int fontSize)
+        {
+            if (font == null || !font.dynamic)
+            {
+                return fontSize;
+            }
+            int effective = EffectiveSize(font, fontSize);
+            return effective > DrawFontSize ? DrawFontSize : fontSize;
         }
 
         public static TextMesh Find(OCIFolder folder)
@@ -167,6 +180,8 @@ namespace KK2Blender
             var mat = renderer.sharedMaterial;
             var matColour = mat != null && mat.HasProperty("_Color") ? mat.color : Color.white;
             var vertexColour = text.color;
+            int fontSize = text.fontSize;
+            float characterSize = text.characterSize;
             GameObject camObject = null;
             RenderTexture rt = null;
             Texture2D read = null;
@@ -186,6 +201,12 @@ namespace KK2Blender
                 if (mat != null && mat.HasProperty("_Color"))
                 {
                     mat.color = Color.white;
+                }
+                int drawn = DrawSize(text.font, fontSize);
+                if (drawn != fontSize)
+                {
+                    text.characterSize = characterSize * EffectiveSize(text.font, fontSize) / drawn;
+                    text.fontSize = drawn;
                 }
                 Refresh(text);
                 var b = renderer.bounds;
@@ -273,6 +294,8 @@ namespace KK2Blender
                 {
                     UnityEngine.Object.DestroyImmediate(camObject);
                 }
+                text.fontSize = fontSize;
+                text.characterSize = characterSize;
                 text.color = vertexColour;
                 if (mat != null && mat.HasProperty("_Color"))
                 {

@@ -128,10 +128,21 @@ subtitle glyph before drawing the subtitles and draws a subtitle again if the fo
 meanwhile: with 0.1.11 letters such as W, u, v, y, apostrophes and some kana could be missing. Re-import
 for the add-on fixes; subtitles need a new export with Studio 0.1.12.
 
+**Night maps, exposure, subtitle font** (add-on 0.1.17, Studio 0.1.13): props and maps drawn with the
+add-on's toon shader now take the scene's light level, Unity's ambient light (colour x intensity, each
+channel at most 1), on both their lit and shaded sides, so a night map is as dark as in the game instead
+of full colour wherever it faces the light; Light Cancel items stay unlit. The import option "Props follow
+the scene's light" (on) turns it off. The import option Scene exposure (stops before the grading) defaults
+to 0. "Subtitles with a Blender font" writes Text Plugin subtitles with a Blender font (a CJK font when the
+text needs one; extra font folders in `KK2BLENDER_FONTS`) instead of the export's pictures, for exports
+whose pictures miss letters. Studio 0.1.13 draws each subtitle at a capped font size with its character
+size raised to match (same geometry) and asks the font for that subtitle's glyphs only: subtitles set at a
+huge font size no longer overflow the font texture. Studio 0.1.13 is untested in the game.
+
 ## Known gaps
 
 - Nothing here has run inside the game yet; the first in-game test is [docs/testing-plan.md](docs/testing-plan.md).
-- Props and maps use simplified materials (a KK-like toon shader for props; albedo × baked lightmap for maps).
+- Props and maps use simplified materials (a KK-like toon shader for props at the scene's ambient light level; albedo × baked lightmap for maps).
 - Material values the game animates (blush, gloss) are keyed where KKBP's material has a matching
   parameter; the import report lists the ones it couldn't place.
 - The light/dark texture bakes come from the game's shaders under a plain light, so they may differ a little from KKBP's.

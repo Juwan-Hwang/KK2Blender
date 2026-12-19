@@ -271,12 +271,15 @@ def lut_images(folder_path, look_info: dict | None) -> list:
 
 # --- the whole tree -------------------------------------------------------------------------------
 
-# Scene exposure before the grading, in stops. The game's grading here is steep (the PA-15 scene's
-# stack and Amplify LUTs take linear 0.1 to black and 0.7 to near white), so where the characters come
-# out brighter than in the game, white hair and pale skin clip to white. Measured on the PA-15 scene
-# (2026-12-19) against an in-game screenshot of the same shot: skin, hair and the masked face match the
-# game at 0.4-0.7 of the render's brightness, so one stop down by default; the import option changes it.
-DEFAULT_EXPOSURE = -1.0
+# Scene exposure before the grading, in stops; 0 leaves the render as it is. The game's grading can be
+# steep (the PA-15 scene's stack and Amplify LUTs take linear 0.1 to black and 0.7 to near white), so a
+# small brightness error before it shows as clipped white or crushed black after it. The PA-15 scene's
+# white hair and skin came out clipped because Studio's spot light was counted in xukmi's vertex
+# light slots (vertex_lights.takes_slot), not because the render is too bright as a whole: with that
+# fixed, frame 1 at 0 matches an in-game screenshot of the same shot on skin, hair and clothes within a
+# few levels, and -1 (the default for a while in 0.1.17's work) made them grey and pink. The import
+# option stays for scenes that need it.
+DEFAULT_EXPOSURE = 0.0
 
 
 def apply(effects: dict | None, extra_bloom: float = 0.0, folder=None, frame_start: int = 1, log=print, mist: bool = True,

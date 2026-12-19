@@ -30,9 +30,16 @@ class KK2B_OT_import_all(bpy.types.Operator, ImportHelper):
     scene_vignette: BoolProperty(name="Scene vignette", default=False,
                                  description="Darken the frame's edges as the scene's vignette effect does "
                                              "(off: left out; Blender's version is much stronger than the game's)")
-    exposure: FloatProperty(name="Scene exposure", default=-1.0, soft_min=-3.0, soft_max=2.0, step=25,
-                            description="Brightness before the scene's colour grading, in stops. -1 matches the "
-                                        "game's brightness in a measured scene (0: as rendered)")
+    subtitle_font: BoolProperty(name="Subtitles with a Blender font", default=False,
+                                description="Write Text Plugin subtitles with a Blender font instead of the pictures the "
+                                            "Studio plugin drew (use it for exports from Studio plugin 0.1.11-0.1.12, "
+                                            "whose subtitle pictures can miss letters)")
+    exposure: FloatProperty(name="Scene exposure", default=0.0, soft_min=-3.0, soft_max=2.0, step=25,
+                            description="Brightness before the scene's colour grading, in stops (0: as rendered, "
+                                        "which matches the game's brightness on the characters)")
+    prop_scene_light: BoolProperty(name="Props follow the scene's light", default=True,
+                                   description="Light props and maps at Unity's ambient light level, so night "
+                                               "maps are as dark as in the game (off: full colour on the lit side)")
     # Blender enhancements (off: the import is unchanged).
     subdivision: BoolProperty(name="Subdivision smoothing", default=False,
                               description="Subdivision Surface on the characters' body, hair and clothes (render only)")
@@ -53,7 +60,7 @@ class KK2B_OT_import_all(bpy.types.Operator, ImportHelper):
 
     def draw(self, context):
         layout = self.layout
-        for name in ("lighting", "render", "characters", "map_library", "light_factor", "scene_vignette", "exposure"):
+        for name in ("lighting", "render", "characters", "map_library", "light_factor", "scene_vignette", "exposure", "subtitle_font", "prop_scene_light"):
             layout.prop(self, name)
         box = layout.box()
         box.label(text="Blender enhancements")
@@ -78,7 +85,9 @@ class KK2B_OT_import_all(bpy.types.Operator, ImportHelper):
                                   particles=self.particles, subdivision=self.subdivision,
                                   subdivision_levels=self.subdivision_levels, motion_blur=self.motion_blur,
                                   shutter=self.shutter, volumetric_fog=self.volumetric_fog,
-                                  scene_vignette=self.scene_vignette, exposure=self.exposure)
+                                  scene_vignette=self.scene_vignette, exposure=self.exposure,
+                                  subtitle_font=self.subtitle_font,
+                                  prop_scene_light=self.prop_scene_light)
             report = build.import_scene(self.filepath, self.lighting, self.render, self.characters,
                                         self.map_library, self.light_factor, extras=extras)
         except Exception as e:
