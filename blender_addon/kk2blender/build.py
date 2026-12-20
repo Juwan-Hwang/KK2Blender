@@ -191,6 +191,8 @@ def import_scene(path, lighting_preset="soft", render_preset="final", import_cha
     try:
         from . import vertex_lights
         vertex_lights.link_main_light(scene)
+        from . import emblems
+        emblems.hide_empty(vertex_lights.bundle_material_info(report.info), report.info)
     except Exception as e:  # a look match; never lose the scene over it
         report.warn(f"the character light's shadows not linked: {e}")
     aspect = 16 / 9

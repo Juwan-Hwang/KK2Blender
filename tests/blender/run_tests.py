@@ -1319,7 +1319,12 @@ def test_vertex_lights_wire_into_xukmi_materials_only():
         SimpleNamespace(id="cloth_a", shader="xukmi/MainItemPlus", floats={}, colors={"_CustomAmbient": [0.66, 0.66, 0.66, 1]}),
         SimpleNamespace(id="skin", shader="Shader Forge/main_skin", floats={}, colors={})])
     lines = []
-    assert vl.apply_character([ob], bundle, lines.append) == 1
+    split = vl.TOON_SPLIT
+    vl.TOON_SPLIT = False  # the tint alone here; the split: test_toon_split_rim_and_sun_0_1_18
+    try:
+        assert vl.apply_character([ob], bundle, lines.append) == 1
+    finally:
+        vl.TOON_SPLIT = split
     t = mats[0].node_tree
     sh = t.nodes["shader"]
     for name in ("Light", "Dark"):
@@ -1365,6 +1370,70 @@ def test_vertex_light_slots_keyed_from_the_bake():
         assert np.allclose(sc[vl.prop(0, "col")], want_col, atol=1e-5)
         assert np.allclose(sc[vl.prop(1, "col")], 0.0)
     assert np.allclose(sc[vl.MAIN], vl.srgb_to_linear([0.97, 0.97, 1.0]) - 1.0, atol=1e-5)
+
+
+def test_toon_split_rim_and_sun_0_1_18():
+    """0.1.18: the toon split (on) feeds both bakes, xukmi's KKP rim mixes after the tint, the main-light
+    sun is keyed from the brightest directional light and linked to the wired meshes alone, an empty
+    emblem is drawn transparent, and a refresh rewires an older scene without doubling nodes."""
+    ef, sc = _ef_scene()
+    from kk2blender import emblems, vertex_lights as vl
+    assert vl.TOON_SPLIT
+    mats = _ef_fake_kkbp_character(sc)
+    mats[0]["kkbp_id"] = "hair"
+    ob = bpy.data.objects["body"]
+    prop = bpy.data.objects.new("prop", bpy.data.meshes.new("prop"))
+    sc.collection.objects.link(prop)
+    rim_c = {"_KKPRimColor": [0.74, 0.8, 0.83, 1], "_CustomAmbient": [0.66, 0.66, 0.66, 1]}
+    rim_f = {"_UseKKPRim": 1, "_KKPRimIntensity": 0.75, "_KKPRimSoft": 1.5}
+    bundle = SimpleNamespace(materials=[SimpleNamespace(id="hair", shader="xukmi/HairPlus", role="hair",
+                                                        floats=rim_f, colors=rim_c)])
+    assert vl.apply_character([ob], bundle, print) == 2          # tinted and split
+    t = mats[0].node_tree
+    sh = t.nodes["shader"]
+    assert sh.inputs["Light"].links[0].from_node.name == f"{vl.NODE} Toon light"
+    assert sh.inputs["Dark"].links[0].from_node.name == f"{vl.NODE} Toon dark"
+    assert t.nodes.get(f"{vl.NODE} Rim light") is not None and t.nodes.get(f"{vl.NODE} Rim dark") is not None
+    g = t.nodes[vl.NODE]
+    assert abs(g.inputs["Rim intensity"].default_value - 0.75) < 1e-6 and g.inputs["Rim on"].default_value == 1.0
+    n = 3
+    def light(fwd, inten):
+        rows = np.zeros((n, 20))
+        m = mathutils.Vector(fwd).to_track_quat("Z", "Y").to_matrix()
+        rows[:, :12] = np.column_stack([np.array(m), np.zeros(3)]).ravel()
+        rows[:, 12:15], rows[:, 15], rows[:, 18], rows[:, 19] = 1.0, inten, 1.0, 0.8
+        return rows
+    a, b = light((0, 0, -1), 1.0), light((1, 0, 0), 0.5)
+    b[2, 15] = 2.0
+    class Tracks(SimpleNamespace):
+        def __contains__(self, k):
+            return k in self.header["lights"]
+    tracks = Tracks(header={"lights": {
+        "light:0": {"type": "directional", "owner": "other", "name": "Directional Chara", "culling_mask": 1024},
+        "light:1": {"type": "directional", "owner": "studio_light", "name": "Directional light", "culling_mask": -1}}},
+        full=lambda name: a if name == "light:0" else b)
+    vl.key_scene(sc, tracks, 1, print)
+    sun = bpy.data.objects[vl.SUN_NAME]
+    assert sun.data.type == "SUN" and sun.data.energy == vl.SUN_STRENGTH and sun.data.use_shadow
+    recv = sun.light_linking.receiver_collection
+    assert recv is not None and ob.name in recv.objects and prop.name not in recv.objects
+    assert sun.light_linking.blocker_collection == recv
+    for f, want in ((1, vl.main_dir(a)[0]), (3, vl.main_dir(b)[2])):
+        sc.frame_set(f)
+        shine = sun.matrix_world.to_3x3() @ mathutils.Vector((0, 0, -1))   # a sun shines down its -Z
+        assert np.allclose(-np.array(shine), want, atol=1e-4), (f, shine, want)
+        assert np.allclose(sc[vl.MAIN_DIR], want, atol=1e-4)
+    count = len(t.nodes)
+    vl.refresh_materials(print)                                       # no bundle on disk: keeps the tint
+    assert len(t.nodes) <= count and sh.inputs["Light"].links[0].from_node.name == f"{vl.NODE} Toon light"
+    emb = mats[0].copy()
+    emb["kkbp_id"] = "cf_m_emblem"
+    ob.data.materials.append(emb)
+    rec = {"shader": "Shader Forge/main_emblem", "textures": [{"raw": "_MainTex", "variant": "light", "file": "x"}]}
+    assert emblems.hide_empty({emb.name: rec}, print) == 1
+    out = next(nd for nd in emb.node_tree.nodes if nd.type == "OUTPUT_MATERIAL")
+    assert out.inputs["Surface"].links[0].from_node.bl_idname == "ShaderNodeBsdfTransparent"
+    assert emblems.hide_empty({emb.name: rec}, print) == 0
 
 
 def test_matcap_wires_matcap_shaders_only():

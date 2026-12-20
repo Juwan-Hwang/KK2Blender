@@ -139,6 +139,17 @@ whose pictures miss letters. Studio 0.1.13 draws each subtitle at a capped font 
 size raised to match (same geometry) and asks the font for that subtitle's glyphs only: subtitles set at a
 huge font size no longer overflow the font texture. Studio 0.1.13 is untested in the game.
 
+**Hair and shading detail** (add-on 0.1.18): white hair no longer draws as flat clipped white. xukmi's
+KKP rim, which darkens the edges of every strand and fold toward the rim colour depending on the view,
+is drawn (KKBP's bakes face their camera and can't hold it); the characters' toon split is on, lit by
+the brightest directional light that lights them on each frame (Studio's character light or a Studio
+directional light), with that light's shadows measured by an EEVEE sun linked to the characters only
+("KK2Blender character light", strength 1000: it lights nothing else). Emblem meshes of tops with no
+emblem chosen, which KKBP bakes solid white, are left undrawn as in the game. Subtitles written with a
+Blender font are sized to the game's own text bounds (they were 0.7 of the game's). Re-import, or run
+`vertex_lights.refresh_materials()` on a scene imported with 0.1.17. The toon split needs EEVEE (Shader
+to RGB).
+
 ## Known gaps
 
 - Nothing here has run inside the game yet; the first in-game test is [docs/testing-plan.md](docs/testing-plan.md).

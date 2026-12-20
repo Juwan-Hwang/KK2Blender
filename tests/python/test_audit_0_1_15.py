@@ -103,8 +103,9 @@ def test_toon_split_follows_the_character_light():
     assert toon == 1.0                                   # a vertex light lifts the split too, as in xukmi
 
 
-def test_toon_split_is_off():
-    assert vl.TOON_SPLIT is False
+def test_toon_split_is_on():
+    # 0.1.18: on, with the character light's shadow measured by EEVEE (vertex_lights._group)
+    assert vl.TOON_SPLIT is True
 
 
 def test_which_materials_take_the_toon_split():

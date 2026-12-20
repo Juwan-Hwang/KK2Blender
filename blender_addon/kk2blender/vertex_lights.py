@@ -40,10 +40,19 @@ both of KKBP's inputs, so its own threshold no longer matters; with `kk2b_main_o
 light in the export) KKBP's split stays. Eyes, eyebrows, eyelines, tears, teeth and the nose line
 keep KKBP's (the game draws them unshaded or with their own rules).
 
-The split is off (`TOON_SPLIT`): Studio's character light as the bake records it shines from behind
-what the camera sees in the PA-15 audit scene, while the game shows those surfaces lit, so the game
-evidently aims the character light some other way (relative to the camera); drawn from the recorded
-direction the split put the dark bake on the lit side. It stays here, tested, until that is known.
+The split is on (0.1.18). The characters' main light is the brightest directional light that lights
+their layer, per frame (Unity's forward base pass draws that one only): Studio's character light or a
+Studio directional light item. The split also needs that light's shadow map, which puts the
+undersides of hair and folds in shadow where the vertex lights would otherwise lift them (the game's
+pink, shaded undersides on the PA-15 scene's white hair): a sun aimed down the main light, at
+SUN_STRENGTH and linked to the wired meshes alone as receivers and shadow casters, is read back on a
+white diffuse through Shader to RGB, so EEVEE's shadow map stands in for Unity's. The 0.1.15 audit saw
+the dark bake on the lit side because the split then had no shadow and ramped the wrong light.
+
+xukmi's KKP rim (`_UseKKPRim`): toward the edges of every strand and fold, the drawn colour goes to
+rim colour x f by f, f = saturate((1 - max(0.1, N.V))^soft x intensity). It depends on the view, so
+KKBP's bake (a flat quad facing its camera) has none of it, and white hair drew as one flat white once
+the scene's steep grading clipped it; the group draws it after the tint (before it, `_KKPRimAsDiffuse`).
 """
 
 from __future__ import annotations
@@ -570,6 +579,8 @@ def refresh_materials(log=print) -> int:
     if old is not None and old.users == 0:
         bpy.data.node_groups.remove(old)
     link_main_light()
+    from . import emblems
+    emblems.hide_empty(info, log)
     log(f"Studio lights rewired on {wired} material(s): the character light's toon split on {shaded}, "
         f"the KKP rim on {rims}")
     return wired

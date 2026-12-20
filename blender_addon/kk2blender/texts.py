@@ -252,6 +252,40 @@ def _font_object(name: str, t: dict, log):
     return obj, rot
 
 
+def rect_fit(text_size, rect) -> float:
+    """The factor that brings a text block of `text_size` (width, height) to the size of the game's
+    own text bounds `rect` ([x0, y0, x1, y1] in the TextMesh's units, recorded by the exporter): the
+    geometric mean of the width and height ratios, so a Blender font a little wider or taller than the
+    game's still matches it on the whole; 1 when either is unknown."""
+    try:
+        w, h = float(text_size[0]), float(text_size[1])
+        tw, th = float(rect[2]) - float(rect[0]), float(rect[3]) - float(rect[1])
+    except (TypeError, ValueError, IndexError):
+        return 1.0
+    if min(w, h, tw, th) <= 0.0:
+        return 1.0
+    return float(np.clip(np.sqrt((tw / w) * (th / h)), 0.25, 4.0))
+
+
+def _fit_to_rect(items):
+    """Blender-font texts sized to the game's text bounds (rect_fit): Blender's and Unity's fonts don't
+    share a size unit (the PA-15 scene's subtitles came out at 0.7 of the game's). Each text is measured
+    on its own as a mesh (one depsgraph pass for all would evaluate the whole scene)."""
+    import bpy
+    for obj, rect in items:
+        try:
+            tmp = bpy.data.meshes.new_from_object(obj)
+        except RuntimeError:
+            continue
+        if len(tmp.vertices):
+            co = np.empty(len(tmp.vertices) * 3)
+            tmp.vertices.foreach_get("co", co)
+            co = co.reshape(-1, 3)
+            size = co.max(axis=0) - co.min(axis=0)
+            obj.data.size *= rect_fit(size[:2], rect)
+        bpy.data.meshes.remove(tmp)
+
+
 def build(folder, frame_start: int, collection, log=print, pictures: bool = True) -> list:
     """Text objects for the export's Text Plugin texts, keyed with their folder's transform and, with
     exporter 0.1.11, the text's own visibility and colour. `pictures` False writes every text with a
@@ -265,6 +299,7 @@ def build(folder, frame_start: int, collection, log=print, pictures: bool = True
     tracks = folder.scene_tracks
     made = []
     legacy = 0
+    to_fit = []
     for i, t in enumerate(found):
         name = f"Text {t['key']}: {t['text'].splitlines()[0][:24] if t['text'] else ''}"
         track = t.get("track")
@@ -300,6 +335,8 @@ def build(folder, frame_start: int, collection, log=print, pictures: bool = True
         obj["kk2b_text"] = t["text"]
         obj["kk2b_key"] = t["key"]
         collection.objects.link(obj)
+        if obj.type == "FONT" and exp and isinstance(exp.get("rect"), list):
+            to_fit.append((obj, exp["rect"]))
         world = space.unity_to_blender(space.rows_to_matrices(data[:, :12]) @ local) @ extra
         curves = anim.Curves(obj, f"{obj.name} (KK2Blender)")
         loc, quat, scale = space.decompose(world)
@@ -321,6 +358,8 @@ def build(folder, frame_start: int, collection, log=print, pictures: bool = True
             curves.curve("hide_render", 0, frames, fh, group="Visibility", interpolation="CONSTANT")
             curves.curve("hide_viewport", 0, frames, fh, group="Visibility", interpolation="CONSTANT")
         made.append(obj)
+    if to_fit:
+        _fit_to_rect(to_fit)
     if legacy and not pictures:
         log(f"{legacy} Text Plugin texts were written with a Blender font (as asked)")
     elif legacy:
