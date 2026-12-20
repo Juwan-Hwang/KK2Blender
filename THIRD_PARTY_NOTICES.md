@@ -9,10 +9,10 @@ These projects were studied for their logic and approach:
 - rogerghi/kk-studio-to-blender-importer: Studio scene-card parsing, prop resolving
 - VideoExport (Joan6694): fixed-frame-rate capture and per-frame physics updates
 - Timeline (Joan6694): its public static API, called by reflection
-- xukmi/KKShadersPlus (MIT, Copyright (c) xukmi): how its shaders add Studio's point and spot lights
-  through Unity's vertex light slots (KKPVertexLights.cginc, the *VertFrag.cginc shading term). The
-  behaviour is re-implemented as our own Blender node group and Python (`vertex_lights.py`, add-on
-  0.1.15); no shader code is copied.
+- xukmi/KKShadersPlus (MIT, Copyright (c) xukmi): its shading term (light x 0.6 + `_CustomAmbient`, the
+  *VertFrag.cginc files), how it takes Unity's vertex lights (KKPVertexLights.cginc) and its KKP rim.
+  The behaviour is re-implemented as our own Blender node group and Python (`toon_lights.py`, add-on
+  0.1.15-0.1.19; 0.1.19 draws the lights as real Blender lights); no shader code is copied.
 - IllusionMods/KoikatsuModdingTools (MIT, Copyright (c) 2020 IllusionMods): how MaterialEditor's
   BetterMatcap shader looks up its `_Matcap` texture (the view-space reflection and its sphere-map
   coordinate) and draws it unlit. Re-implemented as our own Blender nodes (`matcap.py`, add-on 0.1.16);

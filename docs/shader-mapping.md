@@ -98,21 +98,18 @@ drawn into the texture as well. One outline, KKBP's, results.
   switches off, keyed per frame by the bake) is hidden through KKBP's `hidden` parameter, and now its
   outline copy on KKBP's Solidify shell too (`outlines.copies_of`); before, the shell kept drawing the
   part's silhouette in black (strands across the face and eye, a black triangle by the headphones).
-- **Studio's point and spot lights on xukmi shaders** (add-on 0.1.15, `vertex_lights.py`): xukmi's
-  shaders (`_DisablePointLights` off) add up to four of the scene's point lights through Unity's vertex
-  light slots: each light's colour times a ramp of its N.L, inside its range (Unity's attenuation only
-  gates it), is added to the main light before the shading term
-  `(main + vertex lights) * 0.6 + custom ambient`. KKBP's light/dark bake was rendered under a lone white
-  light, so the add-on multiplies both bakes of every xukmi material by
-  `1 + 0.6 (main - 1 + vertex lights) / (0.6 + custom ambient)`, drawn by the node group
-  "KK2Blender Studio lights (xukmi)". The lights reach it through scene properties (`kk2b_vl<i>_pos`,
-  `_col`, `_atten`, `kk2b_vl_main`) keyed per frame from the bake and read with View Layer Attribute
-  nodes. KK's own shaders take no point lights and are left alone. Spot lights are drawn as point lights
-  (as Unity does in a vertex slot). Re-import to get it; no new export is needed.
-- **Character light toon split** (built, off): KKBP's light/dark threshold is passed everywhere by the
-  lighting presets' world, so the dark bake rarely shows. `vertex_lights` can draw the game's split from
-  Studio's character light instead (`TOON_SPLIT`), but the recorded light direction lit the wrong side in
-  the audit scene (the game seems to aim it relative to the camera), so it stays off.
+- **Lighting from real Blender lights** (add-on 0.1.19, `toon_lights.py`, `toon.py`): the 0.1.15
+  point/spot light tint on xukmi materials ("KK2Blender Studio lights (xukmi)", the `kk2b_vl*` scene
+  properties), 0.1.18's stock factor on KK's own lit shaders and 0.1.17's props' scene light are
+  removed. KK's and xukmi's shaders draw `shaded diffuse x (light x 0.6 + ambient)` with a flat light
+  term; KKBP's bakes hold the shaded diffuse x (0.6 + 0.4) (xukmi: 0.6 + `_CustomAmbient`). The group
+  "KK2Blender toon lights" measures the real light with Shader to RGB on a white diffuse, E(N) with the
+  surface normal and E(L) turned to the characters' main light (`kk2b_main_dir`), draws the bake picked
+  by the split E(N) / E(L) (smoothstep 0.42-0.52) times max(E(N), E(L)) / bake level, and on xukmi
+  materials swaps the world's share (`kk2b_world_ambient`) for `_CustomAmbient`. Light units: a Unity
+  light of intensity I draws 0.6 I (a sun of strength 0.6 pi I; a point light fitted to 0.6 I at the
+  characters, as xukmi's vertex lights don't fall off inside their range). The props' toon group does
+  the same with the props' main light (`kk2b_prop_dir`) and KK's two-tone ramp.
 - **Matcap shaders** (add-on 0.1.16, `matcap.py`): MaterialEditor's BetterMatcap (and any non-xukmi
   shader named "matcap" with a `_Matcap` texture) draws a black Standard surface plus, as emission, the
   `_Matcap` texture at `saturate(r.xy / (2 sqrt(r.x^2 + r.y^2 + (r.z + 1)^2)) + 0.5)`, with

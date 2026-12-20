@@ -631,7 +631,7 @@ def link_characters(scene=None) -> int:
     sun = bpy.data.objects.get(SUN_NAME)
     if sun is not None:
         sun.light_linking.receiver_collection = coll
-        sun.light_linking.blocker_collection = None
+        sun.light_linking.blocker_collection = coll     # the characters shadow each other, the map doesn't
     excl = bpy.data.collections.get(RECEIVERS + " (left out)")
     if excl is None:
         excl = bpy.data.collections.new(RECEIVERS + " (left out)")
@@ -784,15 +784,24 @@ def key_scene(scene, tracks, frame_start: int, log=print, shadows: bool = True, 
         scene[MAIN_ON] = 0.0
         scene[MAIN_DIR] = [0.0, 0.0, 1.0]
         return 0
-    col, to, _ = pick_main(mains, with_index=True)
+    col, to, best = pick_main(mains, with_index=True)
     to = np.nan_to_num(to)
+    from . import item_state
+    cast = (np.stack([item_state.light_shadow(d) for d, _ in mains], axis=1)[np.arange(n), best]
+            if shadows else np.zeros(n, dtype=bool))
     frames = np.arange(n, dtype=np.float64) + frame_start
     scene[MAIN_DIR] = [float(x) for x in to[0]]
     scene[MAIN_ON] = 1.0
     for c in range(3):
         curves.curve(f'["{MAIN_DIR}"]', c, frames, to[:, c], group="Studio lights")
     try:
-        build_main_light(scene, col, to, frames)
+        # No shadow: the game's character shaders take the light's shadow into the toon ramp only, with
+        # the light term flat; in Blender a shadow takes the whole light away, which drew a hard dark
+        # band over the face under the fringe on the PA-15 still (0.1.19's audit). `cast` is kept for
+        # the log.
+        build_main_light(scene, col, to, frames, False)
+        if np.any(cast):
+            log("the characters' main light casts no shadow in Blender (the game's shadow only picks the toon shade)")
     except Exception as e:  # a look match; never lose the scene over it
         log(f"the characters' main light not built: {e}")
     if len(mains) > 1:

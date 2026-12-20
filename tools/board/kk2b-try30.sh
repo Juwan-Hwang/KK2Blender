@@ -77,6 +77,8 @@ print(tomllib.loads(m[-1].read_text())["version"] if m else "not installed")
 EOF
 )
 free=$(df -Pk /opt/m | awk 'NR==2{print int($4/1048576)}')
+old=0   # the previous trial's frames, deleted before rendering
+[ -d "$out/unity/frames" ] && old=$(du -sk "$out/unity/frames" | awk '{print int($1/1048576)}')
 
 echo "export      $exp"
 echo "add-on      $addon"
@@ -84,9 +86,9 @@ echo "scene.blend $blend ($([ "$step" = import ] && echo 'import first' || echo 
 echo "frames      1-$last at ${fps} fps, ${res}p"
 echo "sound       first $last frames -> $wav"
 echo "output      $dest"
-echo "disk        ${free} GB free on /opt/m"
+echo "disk        ${free} GB free on /opt/m (+${old} GB of old frames to delete)"
 echo "LLM         seppia-serve $(systemctl is-active seppia-serve) (stopped during the job, started again after)"
-[ "$free" -ge 4 ] || die "less than 4 GB free on /opt/m"
+[ $((free + old)) -ge 4 ] || die "less than 4 GB free on /opt/m (900 frames at 1080p take about 3 GB)"
 [ -x "$PY" ] && [ -f "$CHUNK" ] && [ -f "$AUDIO_MIX" ] || die "missing $PY, $CHUNK or $AUDIO_MIX"
 [ "$addon" != "not installed" ] || die "the KK2Blender add-on isn't installed for $PY"
 

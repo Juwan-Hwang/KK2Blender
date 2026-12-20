@@ -130,6 +130,12 @@ def build_lights(tracks, frame_start, collection, which=("studio_light", "camera
         for i in range(3):
             lc.curve("color", i, frames, lin[:, i], group="Light")
         shadow = item_state.light_shadow(data) & bool(shadows)
+        if btype == "SUN":
+            # Studio's directional lights draw no shadows in Blender (0.1.19): the PA-15 night forest is
+            # evenly lit in the game though its light comes in low under the trees' canopy, and with
+            # the canopy's shadow it went near black (inferred: Unity's shadow distance and cascades
+            # don't reach most of a Studio map; not confirmed in the game)
+            shadow = np.zeros_like(shadow)
         ld.use_shadow = bool(shadow[0])
         if shadow.any() and not shadow.all():
             lc.curve("use_shadow", 0, frames, shadow.astype(float), group="Light", interpolation="CONSTANT")
@@ -856,3 +862,4 @@ def build_map(folder, frame_start, collection, log):
                     pc.curve("hide_viewport", 0, frames, ph.astype(float), group="Visibility", interpolation="CONSTANT")
     log(f"map '{info.get('name')}': {len(parts)} parts")
     return root
+

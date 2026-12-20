@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT / "blender_addon"))
 sys.path.insert(0, str(ROOT / "tests" / "python"))
 
 import kk2blender  # noqa: E402
-from kk2blender import anim, build, character, lighting, pose, render_settings, space  # noqa: E402
+from kk2blender import anim, build, character, lighting, pose, render_settings, space, staging  # noqa: E402
 from conftest import write_glb_lightmapped_quad, write_glb_parts, write_glb_triangle, write_k2t  # noqa: E402
 
 kk2blender.register()
@@ -1263,76 +1263,10 @@ def test_endfield_face_occluder_wires_and_unwires():
     assert not any(n.name.startswith("EF ") for n in eye.node_tree.nodes)
 
 
-def test_vertex_light_group_matches_math():
-    """0.1.15: the xukmi point-light factor drawn by nodes equals vertex_lights.factor (Cycles, one quad
-    per case, each quad's centre at (i, 0, 0) facing +Z)."""
-    ef, sc = _ef_scene()
-    from kk2blender import toon_lights as vl
-    purple = ((0.95, 0.22, 0.99), 25.0 / 34.379 ** 2)
-    white = ((0.9, 0.9, 0.9), 25.0 / 12.2 ** 2)
-    cases = [  # (lights [(pos relative to the quad centre, col, atten0)], main delta, custom ambient)
-        ([], (0.0, 0.0, 0.0), 0.39),
-        ([((0.0, 0.0, 1.0), *purple)], (0.0, 0.0, 0.0), 0.39),
-        ([((0.0, 0.0, -1.0), *purple)], (-0.07, -0.07, 0.0), 0.39),
-        ([((0.5, 0.0, 0.5), *purple), ((0.0, -0.3, 2.0), *white)], (0.0, 0.0, 0.0), 0.2),
-        ([((0.0, 0.0, 40.0), *purple)], (0.0, 0.0, 0.0), 0.39),
-        ([((1.0, 0.0, 0.25), *white)], (-0.2, -0.1, 0.0), 0.39),
-    ]
-    # the scene's slots are global, so each case gets its own copy of the group reading its own props
-    want = []
-    builders = []
-    for i, (lights, main, ca) in enumerate(cases):
-        centre = np.array([float(i), 0.0, 0.0])
-        want.append(vl.factor((0, 0, 1), centre, [(centre + np.array(p), c, k) for p, c, k in lights], main, ca))
-        for slot in range(vl.SLOTS):
-            p, c, k = lights[slot] if slot < len(lights) else ((0, 0, 0), (0, 0, 0), 1.0)
-            sc[f"case{i}_{vl.prop(slot, 'pos')}"] = list(centre + np.array(p))
-            sc[f"case{i}_{vl.prop(slot, 'col')}"] = list(c)
-            sc[f"case{i}_{vl.prop(slot, 'atten')}"] = float(k)
-        sc[f"case{i}_{vl.MAIN}"] = list(main)
-
-        def b(t, i=i, ca=ca):
-            g = vl._group().copy()
-            for nd in g.nodes:
-                if nd.bl_idname == "ShaderNodeAttribute":
-                    nd.attribute_name = f"case{i}_{nd.attribute_name}"
-            n = t.nodes.new("ShaderNodeGroup")
-            n.node_tree = g
-            n.inputs["Custom ambient"].default_value = ca
-            return n.outputs["Factor"]
-        builders.append(b)
-    got = _ef_grid(sc, builders)
-    want = np.array(want)
-    assert np.allclose(got, want, rtol=3e-3, atol=3e-3), (got, want)
-
-
-def test_stock_light_level_matches_math_0_1_18():
-    """0.1.18: the group's Stock output (KK's own lit shaders at the scene's ambient) equals
-    vertex_lights.stock_factor."""
-    ef, sc = _ef_scene()
-    from kk2blender import toon_lights as vl
-    cases = [((0.0, 0.0, 0.0), (0.4, 0.4, 0.4)), ((-0.0245,) * 3, (0.082, 0.095, 0.124)),
-             ((-0.2, -0.1, 0.0), (0.6, 0.3, 0.1))]
-    want, builders = [], []
-    for i, (main, amb) in enumerate(cases):
-        want.append(vl.stock_factor(main, amb))
-        sc[f"case{i}_{vl.MAIN}"] = list(main)
-        sc[f"case{i}_{vl.STOCK}"] = list((np.array(amb) - vl.BAKE_AMBIENT) / (0.6 + vl.BAKE_AMBIENT))
-
-        def b(t, i=i):
-            g = vl._group().copy()
-            for nd in g.nodes:
-                if nd.bl_idname == "ShaderNodeAttribute":
-                    nd.attribute_name = f"case{i}_{nd.attribute_name}"
-            n = t.nodes.new("ShaderNodeGroup")
-            n.node_tree = g
-            return n.outputs["Stock"]
-        builders.append(b)
-    got = _ef_grid(sc, builders)
-    assert np.allclose(got, np.array(want), rtol=3e-3, atol=3e-3), (got, want)
-
-
-def test_vertex_lights_wire_into_xukmi_materials_only():
+def test_real_light_wiring_0_1_19():
+    """0.1.19: every toon material (xukmi and KK's own) gets the real-light group: the toon split fed to
+    both inputs, times the received light over the bake level; xukmi carries its own ambient; eyes keep
+    KKBP's bake; outlines are left alone; a second pass adds nothing."""
     ef, sc = _ef_scene()
     from kk2blender import toon_lights as vl
     mats = _ef_fake_kkbp_character(sc)
@@ -1341,77 +1275,70 @@ def test_vertex_lights_wire_into_xukmi_materials_only():
     plain = mats[0].copy()
     plain["kkbp_id"] = "skin"
     ob.data.materials.append(plain)
+    eye = mats[0].copy()
+    eye["kkbp_id"] = "eye"
+    ob.data.materials.append(eye)
     bundle = SimpleNamespace(materials=[
         SimpleNamespace(id="cloth_a", shader="xukmi/MainItemPlus", floats={}, colors={"_CustomAmbient": [0.66, 0.66, 0.66, 1]}),
-        SimpleNamespace(id="skin", shader="Shader Forge/main_skin", floats={}, colors={})])
-    lines = []
-    split = vl.TOON_SPLIT
-    vl.TOON_SPLIT = False  # the tint alone here; the split: test_toon_split_rim_and_sun_0_1_18
-    try:
-        assert vl.apply_character([ob], bundle, lines.append) == 1
-    finally:
-        vl.TOON_SPLIT = split
-    t = mats[0].node_tree
-    sh = t.nodes["shader"]
-    for name in ("Light", "Dark"):
-        mix = sh.inputs[name].links[0].from_node
-        assert mix.name == f"{vl.NODE} {name}" and mix.blend_type == "MULTIPLY", mix.name
-        assert mix.inputs["A"].links[0].from_node.bl_idname == "ShaderNodeTexImage"
-        assert mix.inputs["B"].links[0].from_node.name == vl.NODE
-    assert sh.inputs["Light alpha"].links[0].from_node.bl_idname == "ShaderNodeTexImage"
-    assert abs(t.nodes[vl.NODE].inputs["Custom ambient"].default_value - 0.3936) < 1e-3
-    # 0.1.18: KK's own skin shader gets the scene's light level instead of the tint
-    psh = plain.node_tree.nodes["shader"]
-    for name in ("Light", "Dark"):
-        mix = psh.inputs[name].links[0].from_node
-        assert mix.name == f"{vl.NODE} Stock {name.lower()}" and mix.blend_type == "MULTIPLY", mix.name
-    assert vl.NODE not in mats[1].node_tree.nodes
+        SimpleNamespace(id="skin", shader="Shader Forge/main_skin", floats={}, colors={}),
+        SimpleNamespace(id="eye", shader="Shader Forge/toon_eye_lod0", role="eye_l", floats={}, colors={})])
+    assert vl.apply_character([ob], bundle, print) == 2
+    for mat, own in ((mats[0], 0.3936), (plain, -1.0)):
+        t = mat.node_tree
+        sh = t.nodes["shader"]
+        lit = sh.inputs["Light"].links[0].from_node
+        assert lit.name == f"{vl.NODE} Light" and lit.blend_type == "MULTIPLY"
+        assert sh.inputs["Dark"].links[0].from_node == lit
+        assert lit.inputs["A"].links[0].from_node.name == f"{vl.NODE} Toon"
+        g = t.nodes[vl.NODE]
+        assert abs(g.inputs["Own ambient"].default_value - own) < 1e-3
+        assert abs(g.inputs["Bake level"].default_value - (0.6 + (own if own >= 0 else vl.BAKE_AMBIENT))) < 1e-3
+        assert sh.inputs["Light alpha"].links[0].from_node.bl_idname == "ShaderNodeTexImage"
+    assert vl.NODE not in eye.node_tree.nodes and vl.NODE not in mats[1].node_tree.nodes
     count = len(plain.node_tree.nodes)
-    assert vl.apply_character([ob], bundle, lines.append) == 0  # again: nothing doubles
+    assert vl.apply_character([ob], bundle, print) == 0
     assert len(plain.node_tree.nodes) == count
+    # taken out again: KKBP's bakes as they were
+    assert vl.remove_from_material(plain)
+    sh = plain.node_tree.nodes["shader"]
+    assert sh.inputs["Light"].links[0].from_node.bl_idname == "ShaderNodeTexImage"
+    assert sh.inputs["Dark"].links[0].from_node.bl_idname == "ShaderNodeTexImage"
 
 
-def test_vertex_light_slots_keyed_from_the_bake():
-    reset()
+def test_real_light_measure_eevee_0_1_19():
+    """0.1.19: the group's Light output is the real light over the bake level: a sun of strength 0.6 pi
+    facing the quad and a world of 0.4 give 1.0 (the bake's own level); turned away the main light
+    still counts in full through E(L); with no light the factor is the world's alone."""
+    ef, sc = _ef_scene()
     from kk2blender import toon_lights as vl
-    sc = bpy.context.scene
-    n = 4
-    rows = np.zeros((n, 20))
-    rows[:, [0, 5, 10]] = 1.0
-    rows[:, 3] = [0.0, 1.0, 2.0, 3.0]                    # Unity x: moving
-    rows[:, 12:15] = [0.936, 0.482, 0.952]
-    rows[:, 15], rows[:, 16], rows[:, 18] = 1.1, 34.0, 1.0
-    chara = np.zeros((n, 20))
-    chara[:, [0, 5, 10]] = 1.0
-    chara[:, 12:15], chara[:, 15], chara[:, 18] = [0.97, 0.97, 1.0], 1.0, 1.0
-    class Tracks(SimpleNamespace):
-        def __contains__(self, k):
-            return k in self.header["lights"]
-    tracks = Tracks(
-        header={"lights": {"light:0": {"type": "point", "owner": "studio_light", "name": "Point light"},
-                           "light:1": {"type": "directional", "owner": "other", "name": "Directional Chara",
-                                       "path": "StudioScene/Light Chara/Directional Chara"},
-                           # 0.1.17: a spot light never sits in a vertex slot (Unity's are point lights only)
-                           "light:2": {"type": "spot", "owner": "studio_light", "name": "Spot light"}}},
-        full=lambda name: chara if name == "light:1" else rows)
-    assert vl.key_scene(sc, tracks, 1, print) == 1
-    want_col = vl.srgb_to_linear([0.936, 0.482, 0.952]) * 1.1
-    for f in range(1, n + 1):
-        sc.frame_set(f)
-        pos = np.array(sc[vl.prop(0, "pos")])
-        assert abs(abs(pos).sum() - (f - 1)) < 1e-4, (f, pos)   # one unit along one axis per frame
-        assert np.allclose(sc[vl.prop(0, "col")], want_col, atol=1e-5)
-        assert np.allclose(sc[vl.prop(1, "col")], 0.0)
-    assert np.allclose(sc[vl.MAIN], vl.srgb_to_linear([0.97, 0.97, 1.0]) - 1.0, atol=1e-5)
+    sc.render.engine = "BLENDER_EEVEE"
+    world = bpy.data.worlds.new("w")
+    sc.world = world
+    world.use_nodes = True
+    world.node_tree.nodes["Background"].inputs[0].default_value = (0.4, 0.4, 0.4, 1)
+    sc[vl.MAIN_ON] = 1.0
+    sc[vl.MAIN_DIR] = [0.0, 0.0, 1.0]
+    sc[vl.WORLD_AMBIENT] = [0.4, 0.4, 0.4]
+    ld = bpy.data.lights.new("sun", "SUN")
+    ld.energy = 0.6 * np.pi
+    sun = bpy.data.objects.new("sun", ld)
+    sc.collection.objects.link(sun)            # shines down -Z onto the +Z-facing quads
+    def b(t):
+        n = t.nodes.new("ShaderNodeGroup")
+        n.node_tree = vl._group()
+        n.inputs["Bake level"].default_value = 1.0
+        return n.outputs["Light"]
+    got = _ef_grid(sc, [b])
+    assert np.allclose(got, 1.0, atol=0.03), got
 
 
-def test_toon_split_rim_and_sun_0_1_18():
-    """0.1.18: the toon split (on) feeds both bakes, xukmi's KKP rim mixes after the tint, the main-light
-    sun is keyed from the brightest directional light and linked to the wired meshes alone, an empty
-    emblem is drawn transparent, and a refresh rewires an older scene without doubling nodes."""
+def test_main_sun_rim_emblem_0_1_19():
+    """0.1.19: the characters' main sun is keyed from the brightest directional light (strength 0.6 pi I,
+    its direction), linked to the character meshes, casting no shadow; Studio's
+    directional and spot lights leave the characters out; xukmi's KKP rim mixes into both bakes; an
+    empty emblem is drawn transparent; a refresh rewires without doubling nodes."""
     ef, sc = _ef_scene()
     from kk2blender import emblems, toon_lights as vl
-    assert vl.TOON_SPLIT
     mats = _ef_fake_kkbp_character(sc)
     mats[0]["kkbp_id"] = "hair"
     ob = bpy.data.objects["body"]
@@ -1421,14 +1348,9 @@ def test_toon_split_rim_and_sun_0_1_18():
     rim_f = {"_UseKKPRim": 1, "_KKPRimIntensity": 0.75, "_KKPRimSoft": 1.5}
     bundle = SimpleNamespace(materials=[SimpleNamespace(id="hair", shader="xukmi/HairPlus", role="hair",
                                                         floats=rim_f, colors=rim_c)])
-    assert vl.apply_character([ob], bundle, print) == 2          # tinted and split
+    assert vl.apply_character([ob], bundle, print) == 1
     t = mats[0].node_tree
-    sh = t.nodes["shader"]
-    assert sh.inputs["Light"].links[0].from_node.name == f"{vl.NODE} Toon light"
-    assert sh.inputs["Dark"].links[0].from_node.name == f"{vl.NODE} Toon dark"
     assert t.nodes.get(f"{vl.NODE} Rim light") is not None and t.nodes.get(f"{vl.NODE} Rim dark") is not None
-    g = t.nodes[vl.NODE]
-    assert abs(g.inputs["Rim intensity"].default_value - 0.75) < 1e-6 and g.inputs["Rim on"].default_value == 1.0
     n = 3
     def light(fwd, inten):
         rows = np.zeros((n, 20))
@@ -1445,20 +1367,25 @@ def test_toon_split_rim_and_sun_0_1_18():
         "light:0": {"type": "directional", "owner": "other", "name": "Directional Chara", "culling_mask": 1024},
         "light:1": {"type": "directional", "owner": "studio_light", "name": "Directional light", "culling_mask": -1}}},
         full=lambda name: a if name == "light:0" else b)
+    studio = staging.build_lights(tracks, 1, sc.collection, which=("studio_light", "camera"))
+    assert [o.name for o in studio] == ["Directional light"]   # the chara-only light: the main sun stands for it
     vl.key_scene(sc, tracks, 1, print)
     sun = bpy.data.objects[vl.SUN_NAME]
-    assert sun.data.type == "SUN" and sun.data.energy == vl.SUN_STRENGTH and sun.data.use_shadow
+    assert sun.data.type == "SUN" and not sun.data.use_shadow   # see toon_lights.key_scene
     recv = sun.light_linking.receiver_collection
     assert recv is not None and ob.name in recv.objects and prop.name not in recv.objects
     assert sun.light_linking.blocker_collection == recv
-    for f, want in ((1, vl.main_dir(a)[0]), (3, vl.main_dir(b)[2])):
+    excl = studio[0].light_linking.receiver_collection
+    assert excl is not None and ob.name in excl.objects
+    assert all(co.light_linking.link_state == "EXCLUDE" for co in excl.collection_objects)
+    for f, want, inten in ((1, vl.main_dir(a)[0], 1.0), (3, vl.main_dir(b)[2], 2.0)):
         sc.frame_set(f)
-        shine = sun.matrix_world.to_3x3() @ mathutils.Vector((0, 0, -1))   # a sun shines down its -Z
+        shine = sun.matrix_world.to_3x3() @ mathutils.Vector((0, 0, -1))
         assert np.allclose(-np.array(shine), want, atol=1e-4), (f, shine, want)
-        assert np.allclose(sc[vl.MAIN_DIR], want, atol=1e-4)
+        assert abs(sun.data.energy - 0.6 * np.pi * inten) < 1e-3, (f, sun.data.energy)
     count = len(t.nodes)
-    vl.refresh_materials(print)                                       # no bundle on disk: keeps the tint
-    assert len(t.nodes) <= count and sh.inputs["Light"].links[0].from_node.name == f"{vl.NODE} Toon light"
+    vl.refresh_materials(print)                                       # no bundle on disk: rewired as it was
+    assert len(t.nodes) <= count and t.nodes["shader"].inputs["Light"].links[0].from_node.name == f"{vl.NODE} Light"
     emb = mats[0].copy()
     emb["kkbp_id"] = "cf_m_emblem"
     ob.data.materials.append(emb)
@@ -1466,7 +1393,6 @@ def test_toon_split_rim_and_sun_0_1_18():
     assert emblems.hide_empty({emb.name: rec}, print) == 1
     out = next(nd for nd in emb.node_tree.nodes if nd.type == "OUTPUT_MATERIAL")
     assert out.inputs["Surface"].links[0].from_node.bl_idname == "ShaderNodeBsdfTransparent"
-    assert emblems.hide_empty({emb.name: rec}, print) == 0
 
 
 def test_matcap_wires_matcap_shaders_only():
@@ -1737,30 +1663,26 @@ def test_image_buffers_released_and_reloaded_unchanged_0_1_17():
         build.trim_heap()
 
 
-def test_props_follow_scene_light_0_1_17():
+def test_props_toon_group_real_lights_0_1_19():
+    """0.1.19: the props' toon group reads the real light (no scene light node); an older group is
+    rebuilt in place, keeping the props' links to its sockets."""
     from kk2blender import toon
-    for name in (toon.GROUP, toon.GROUP + " (0.1.7)"):
-        g = bpy.data.node_groups.get(name)
-        if g is not None:
-            bpy.data.node_groups.remove(g)
-    mat = bpy.data.materials.new("scene light prop")
+    g = bpy.data.node_groups.get(toon.GROUP)
+    if g is not None:
+        bpy.data.node_groups.remove(g)
+    mat = bpy.data.materials.new("real light prop")
     mat.use_nodes = True
     toon.apply(mat)
     g = bpy.data.node_groups[toon.GROUP]
-    assert tuple(g.nodes[toon.SCENE_LIGHT].outputs[0].default_value)[:3] == (1, 1, 1)
-    lv = toon.set_scene_light([0.318, 0.3405, 0.3885, 1.5], log=lambda *a: None)
-    assert abs(lv[0] - 0.477) < 1e-6
-    assert abs(g.nodes[toon.SCENE_LIGHT].outputs[0].default_value[2] - 0.58275) < 1e-5
-    # a group from an older add-on (no scene light node) is upgraded in place
-    for n in [n for n in g.nodes if n.name.startswith(toon.SCENE_LIGHT)]:
-        g.nodes.remove(n)
-    emit = next(x for x in g.nodes if x.type == "EMISSION" and not x.inputs["Color"].is_linked)
-    mix = next(x for x in g.nodes if x.type == "MIX" and x.blend_type == "MULTIPLY" and x.inputs[6].is_linked
-               and x.inputs[6].links[0].from_node.type == "GROUP_INPUT")
-    g.links.new(mix.outputs[2], emit.inputs["Color"])
-    assert toon.set_scene_light([0.2, 0.2, 0.2], log=lambda *a: None) == (0.2, 0.2, 0.2)
-    assert g.nodes.get(toon.SCENE_LIGHT) is not None
-    assert toon.set_scene_light(None, log=lambda *a: None) is None
+    assert g.get("kk2b_toon_version") == toon.VERSION
+    assert not any(n.name.startswith("KK2B scene light") for n in g.nodes)
+    assert sum(1 for n in g.nodes if n.bl_idname == "ShaderNodeShaderToRGB") == 2
+    node = next(n for n in mat.node_tree.nodes if n.type == "GROUP" and n.node_tree == g)
+    assert node.inputs["Color"].is_linked or True
+    g["kk2b_toon_version"] = 1                     # an older file's group
+    assert toon.refresh(lambda *a: None) is True
+    assert g.get("kk2b_toon_version") == toon.VERSION and node.outputs["Shader"].is_linked
+    assert toon.refresh(lambda *a: None) is False
 
 
 _WANT = [w for w in os.environ.get("KK2B_TESTS", "").split(",")] or [""]

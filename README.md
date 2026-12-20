@@ -56,14 +56,14 @@ Blender side (5.2 or later, Windows or Linux):
 3. Render, or headless:
 
    ```
-   blender -b --python render/render.py -- --import <export folder> --preset final --lighting soft
+   blender -b --python render/render.py -- --import <export folder> --preset final --lighting studio
    ```
 
    Frames that are already rendered are skipped, so a stopped render resumes. With ffmpeg on PATH the
    frames are joined into an mp4.
 
-Lighting presets: **Soft anime** (default), **Studio match** (Studio's own lights), **Cinematic**,
-**Daylight**. Render presets: Preview, Final (EEVEE 1080p), Final 4K, Cycles.
+Lighting presets: **Studio lights** (default: Studio's own lights as real Blender lights, Unity's
+ambient light as the world), **Soft anime**, **Cinematic**, **Daylight**. Render presets: Preview, Final (EEVEE 1080p), Final 4K, Cycles.
 
 **Endfield look** (0.1.9, KK2Blender > Endfield look > Apply): an Arknights: Endfield style toon layer over
 every KKBP character, ported from the Talos Shader Tech Preview's character shading. It reads ramps, the
@@ -152,12 +152,36 @@ most cards) take the scene's ambient light level, which xukmi's shaders replace 
 Ambient: on a night map the skin is peach with its shading instead of clipped white (inferred from the
 shaders and matched to one in-game screenshot). Re-import, or run
 `vertex_lights.refresh_materials()` on a scene imported with 0.1.17. The toon split needs EEVEE (Shader
-to RGB).
+to RGB). (0.1.19 replaced this lighting; see below.)
+
+**Real lights only** (add-on 0.1.19): every light in the render is a real Blender light. Studio's and the
+map's lights are built with their colour (now linear), intensity, range, spot angle and animation, the
+characters get one sun keyed per frame from the brightest directional light that lights them, and the
+world is Unity's ambient light; "Studio lights" is the default preset. The material-side light fakes of
+0.1.15-0.1.18 are **removed**: the Studio point/spot light tint baked into xukmi materials (the purple
+glow on hair, glove and sleeve edges), the "stock factor" that scaled KK's own skin and face by the
+scene's ambient, and the props' "scene light" level. Toon materials now measure the real light with
+EEVEE's Shader to RGB on a white diffuse, once with the surface normal and once turned to the main
+light, so the game's flat light term and its light/dark split both come from Blender's lights
+(`toon_lights.py`, `toon.py`). xukmi materials keep their own Custom Ambient in place of the world's, as
+xukmi's shaders do. Spot lights and Studio's directional lights leave the characters out (Unity's
+character shaders draw only the brightest directional light and point lights). Neither Studio's
+directional lights nor the characters' sun cast shadows in Blender (inferred from the PA-15 forest and
+face; see the module notes). Re-import, or run `build.refresh_lights(scenefile.open_folder(path))` on a
+scene imported with an older add-on.
+
+**30 s trial render on the render board** (`tools/board/kk2b-try30.sh`, installed on the board as
+`/var/lib/kk2b-render/bin/kk2b-try30`): `kk2b-try30 [export folder | export name | newest] [--dry-run]
+[--res N] [--text-font] [--reimport]` imports the export with the installed add-on when it has no
+`scene.blend` yet (else brings the blend to the installed add-on's lights and look), mixes the sound,
+renders frames 1-900 only (fewer for a shorter clip; the range can't be changed) and writes
+`/opt/m/kk2b/renders/<export>_try30s.mp4`. The board's LLM service is stopped while it runs and always
+started again. `tools/board/kk2b_render_chunk.py` is the board's render pipeline it calls.
 
 ## Known gaps
 
 - Nothing here has run inside the game yet; the first in-game test is [docs/testing-plan.md](docs/testing-plan.md).
-- Props and maps use simplified materials (a KK-like toon shader for props at the scene's ambient light level; albedo × baked lightmap for maps).
+- Props and maps use simplified materials (a KK-like toon shader for props lit by the real lights; albedo × baked lightmap for maps).
 - Material values the game animates (blush, gloss) are keyed where KKBP's material has a matching
   parameter; the import report lists the ones it couldn't place.
 - The light/dark texture bakes come from the game's shaders under a plain light, so they may differ a little from KKBP's.
