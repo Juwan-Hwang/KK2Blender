@@ -146,7 +146,11 @@ the brightest directional light that lights them on each frame (Studio's charact
 directional light), with that light's shadows measured by an EEVEE sun linked to the characters only
 ("KK2Blender character light", strength 1000: it lights nothing else). Emblem meshes of tops with no
 emblem chosen, which KKBP bakes solid white, are left undrawn as in the game. Subtitles written with a
-Blender font are sized to the game's own text bounds (they were 0.7 of the game's). Re-import, or run
+Blender font are fitted inside the game's own text bounds (they were 0.7 of the game's, and a wider
+Blender font no longer runs off its panel). Materials drawn by KK's own lit shaders (skin and face on
+most cards) take the scene's ambient light level, which xukmi's shaders replace with their Custom
+Ambient: on a night map the skin is peach with its shading instead of clipped white (inferred from the
+shaders and matched to one in-game screenshot). Re-import, or run
 `vertex_lights.refresh_materials()` on a scene imported with 0.1.17. The toon split needs EEVEE (Shader
 to RGB).
 
