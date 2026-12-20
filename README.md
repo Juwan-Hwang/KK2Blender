@@ -172,7 +172,7 @@ scene imported with an older add-on.
 
 **30 s trial render on the render board** (`tools/board/kk2b-try30.sh`, installed on the board as
 `/var/lib/kk2b-render/bin/kk2b-try30`): `kk2b-try30 [export folder | export name | newest] [--dry-run]
-[--res N] [--text-font] [--reimport]` imports the export with the installed add-on when it has no
+[--res N] [--export-text] [--reimport]` imports the export with the installed add-on when it has no
 `scene.blend` yet (else brings the blend to the installed add-on's lights and look), mixes the sound,
 renders frames 1-900 only (fewer for a shorter clip; the range can't be changed) and writes
 `/opt/m/kk2b/renders/<export>_try30s.mp4`. The board's LLM service is stopped while it runs and always

@@ -6,7 +6,8 @@
 #                newest (the default) takes the newest kk2b_* export there
 #   --dry-run    check everything and print the plan; stops nothing, renders nothing
 #   --res N      output height (default 1080; width is 16:9)
-#   --text-font  write Text Plugin subtitles with a Blender font instead of the export's pictures
+#   --export-text  draw Text Plugin subtitles with the export's own pictures (default: a Blender font, as
+#                Studio plugin 0.1.11-0.1.12's pictures can miss letters)
 #   --reimport   import the export again even when a scene.blend for it exists
 #
 # What it does: imports the export with the installed add-on when there is no scene.blend for it yet
@@ -28,15 +29,16 @@ export HOME=$ROOT TMPDIR=/opt/m/kk2b/tmp KK2BLENDER_FONTS=$ROOT/fonts
 
 die() { echo "kk2b-try30: $*" >&2; exit 2; }
 
-target=newest dry=0 res=1080 text_font=0 reimport=0
+target=newest dry=0 res=1080 text_font=1 reimport=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) dry=1 ;;
     --res) shift; res=${1:-}; [[ "$res" =~ ^[0-9]+$ ]] && [ "$res" -ge 144 ] && [ "$res" -le 2160 ] || die "--res wants 144-2160" ;;
+    --export-text) text_font=0 ;;
     --text-font) text_font=1 ;;
     --reimport) reimport=1 ;;
     --frames|--frame*|--end|--max*) die "the frame range is fixed at 1-$MAX_FRAME" ;;
-    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
     -*) die "unknown option $1 (see --help)" ;;
     *) target=$1 ;;
   esac
