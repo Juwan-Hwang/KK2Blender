@@ -253,22 +253,26 @@ def _font_object(name: str, t: dict, log):
 
 
 def rect_fit(text_size, rect) -> float:
-    """The factor that brings a text block of `text_size` (width, height) to the size of the game's
-    own text bounds `rect` ([x0, y0, x1, y1] in the TextMesh's units, recorded by the exporter): the
-    geometric mean of the width and height ratios, so a Blender font a little wider or taller than the
-    game's still matches it on the whole; 1 when either is unknown."""
+    """The factor that brings a text block of `text_size` (width, height) inside the game's own text
+    bounds `rect` ([x0, y0, x1, y1] in the TextMesh's units, recorded by the exporter): the smaller of
+    the width and height ratios, so a Blender font wider than the game's (CJK fallback fonts are) never
+    runs past the game's text and off its panel. A height far below the width's (a line of symbols the
+    game measured without its glyphs) is ignored. 1 when either size is unknown."""
     try:
         w, h = float(text_size[0]), float(text_size[1])
         tw, th = float(rect[2]) - float(rect[0]), float(rect[3]) - float(rect[1])
     except (TypeError, ValueError, IndexError):
         return 1.0
-    if min(w, h, tw, th) <= 0.0:
+    if min(w, tw) <= 0.0:
         return 1.0
-    return float(np.clip(np.sqrt((tw / w) * (th / h)), 0.25, 4.0))
+    fit = tw / w
+    if h > 0.0 and th > 0.0 and th / h > 0.25 * fit:
+        fit = min(fit, th / h)
+    return float(np.clip(fit, 0.25, 4.0))
 
 
 def _fit_to_rect(items):
-    """Blender-font texts sized to the game's text bounds (rect_fit): Blender's and Unity's fonts don't
+    """Blender-font texts fitted inside the game's text bounds (rect_fit): Blender's and Unity's fonts don't
     share a size unit (the PA-15 scene's subtitles came out at 0.7 of the game's). Each text is measured
     on its own as a mesh (one depsgraph pass for all would evaluate the whole scene)."""
     import bpy

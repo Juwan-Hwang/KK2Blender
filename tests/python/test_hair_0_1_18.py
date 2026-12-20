@@ -64,3 +64,7 @@ def test_subtitle_fits_the_games_text_bounds():
     assert np.isclose(texts.rect_fit((0.0212, 0.00198), rect), 1.0)
     assert np.isclose(texts.rect_fit((0.0212 * 0.7, 0.00198 * 0.7), rect), 1 / 0.7)
     assert texts.rect_fit((0, 1), rect) == 1.0
+    # a Blender font wider than the game's: fitted to the width, so it stays inside the game's text
+    assert np.isclose(texts.rect_fit((0.0212 * 1.5, 0.00198), rect), 1 / 1.5)
+    # a game height far below the width's is ignored
+    assert np.isclose(texts.rect_fit((0.0212, 0.00198), [-0.0106, -1e-5, 0.0106, 1e-5]), 1.0)
