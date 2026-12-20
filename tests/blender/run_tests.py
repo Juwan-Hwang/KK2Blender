@@ -909,7 +909,7 @@ def test_look_and_sound_0_1_8():
     assert [x[1] for x in seen] == [round(s, 3), round(s, 3), 0.0, round(s, 3)], seen  # behind the camera on frame 3
     assert [x[2] for x in seen] == [0.2, 0.3, 0.4, 0.5], seen
     assert [x[3] for x in seen] == [0, 1, 1, 0], seen
-    assert [x[4] for x in seen] == [0.5, 0.5, 0.2, 0.2], seen
+    assert [x[4] for x in seen] == [0.214, 0.214, 0.033, 0.033], seen  # Unity's ambient (gamma 0.5, 0.2) as linear (0.1.19)
     assert [x[5] for x in seen] == [True, False, True, True], seen
     assert [x[6] for x in seen] == [True, True, False, False], seen
     tints = [x[7] for x in seen]
