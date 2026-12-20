@@ -70,12 +70,12 @@ def build_camera(tracks, frame_start, collection) -> bpy.types.Object | None:
     return obj
 
 
-def light_power(kind: str, intensity: float, range_: float, factor: float) -> float:
-    """Unity intensity -> Blender: a sun's strength (W/m²) or a point/spot's watts. KK's toon shaders
-    react to light direction more than amount, so these only aim for a sensible exposure."""
-    if kind == "directional":
-        return intensity * 2.5 * factor
-    return intensity * max(range_, 0.1) ** 2 * 40.0 * factor
+def srgb_to_linear(c):
+    c = np.clip(np.asarray(c, dtype=np.float64), 0.0, None)
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+from .toon_lights import light_power, lights_only_characters  # noqa: E402,F401  (pure; tested without Blender)
 
 
 def build_lights(tracks, frame_start, collection, which=("studio_light", "camera"), factor=1.0, shadows=True):
@@ -92,7 +92,7 @@ def build_lights(tracks, frame_start, collection, which=("studio_light", "camera
         owner = meta.get("owner")
         if item_state.is_chara_light(meta):
             owner = "camera"
-        if owner not in which or name not in tracks:
+        if owner not in which or name not in tracks or lights_only_characters(meta):
             continue
         data = pose.fill_gaps(tracks.full(name))
         n = len(data)
@@ -105,7 +105,8 @@ def build_lights(tracks, frame_start, collection, which=("studio_light", "camera
         frames = _frames(n, frame_start)
         m = space.unity_to_blender(space.rows_to_matrices(data[:, :12])) @ UNITY_LOOK
         _key_transform(anim.Curves(obj, f"{ld.name} (KK2Blender)"), frames, m)
-        ld.color = tuple(float(c) for c in data[0, 12:15])
+        lin = srgb_to_linear(np.nan_to_num(data[:, 12:15]))   # Blender's light colour is linear
+        ld.color = tuple(float(c) for c in lin[0])
         power = np.array([light_power(kind, i, r, factor) for i, r in zip(data[:, 15], data[:, 16])])
         power = power * (np.nan_to_num(data[:, 18]) > 0.5)
         lc = anim.Curves(ld, f"{ld.name} light (KK2Blender)")
@@ -127,7 +128,7 @@ def build_lights(tracks, frame_start, collection, which=("studio_light", "camera
                 ld.spot_blend = 0.15
                 lc.curve("spot_size", 0, frames, spot, group="Light", eps=1e-5)
         for i in range(3):
-            lc.curve("color", i, frames, data[:, 12 + i], group="Light")
+            lc.curve("color", i, frames, lin[:, i], group="Light")
         shadow = item_state.light_shadow(data) & bool(shadows)
         ld.use_shadow = bool(shadow[0])
         if shadow.any() and not shadow.all():

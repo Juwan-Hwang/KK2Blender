@@ -21,7 +21,7 @@ class KK2B_OT_import_all(bpy.types.Operator, ImportHelper):
 
     filename_ext = ".json"
     filter_glob: StringProperty(default="scene.json", options={"HIDDEN"})
-    lighting: EnumProperty(name="Lighting", items=LIGHTING_ITEMS, default="soft")
+    lighting: EnumProperty(name="Lighting", items=LIGHTING_ITEMS, default="studio")
     render: EnumProperty(name="Render", items=RENDER_ITEMS, default="final")
     characters: BoolProperty(name="Characters", default=True, description="Import characters with KKBP")
     map_library: BoolProperty(name="Map from library", default=True,
@@ -37,9 +37,6 @@ class KK2B_OT_import_all(bpy.types.Operator, ImportHelper):
     exposure: FloatProperty(name="Scene exposure", default=0.0, soft_min=-3.0, soft_max=2.0, step=25,
                             description="Brightness before the scene's colour grading, in stops (0: as rendered, "
                                         "which matches the game's brightness on the characters)")
-    prop_scene_light: BoolProperty(name="Props follow the scene's light", default=True,
-                                   description="Light props and maps at Unity's ambient light level, so night "
-                                               "maps are as dark as in the game (off: full colour on the lit side)")
     # Blender enhancements (off: the import is unchanged).
     subdivision: BoolProperty(name="Subdivision smoothing", default=False,
                               description="Subdivision Surface on the characters' body, hair and clothes (render only)")
@@ -60,7 +57,7 @@ class KK2B_OT_import_all(bpy.types.Operator, ImportHelper):
 
     def draw(self, context):
         layout = self.layout
-        for name in ("lighting", "render", "characters", "map_library", "light_factor", "scene_vignette", "exposure", "subtitle_font", "prop_scene_light"):
+        for name in ("lighting", "render", "characters", "map_library", "light_factor", "scene_vignette", "exposure", "subtitle_font"):
             layout.prop(self, name)
         box = layout.box()
         box.label(text="Blender enhancements")
@@ -86,8 +83,7 @@ class KK2B_OT_import_all(bpy.types.Operator, ImportHelper):
                                   subdivision_levels=self.subdivision_levels, motion_blur=self.motion_blur,
                                   shutter=self.shutter, volumetric_fog=self.volumetric_fog,
                                   scene_vignette=self.scene_vignette, exposure=self.exposure,
-                                  subtitle_font=self.subtitle_font,
-                                  prop_scene_light=self.prop_scene_light)
+                                  subtitle_font=self.subtitle_font)
             report = build.import_scene(self.filepath, self.lighting, self.render, self.characters,
                                         self.map_library, self.light_factor, extras=extras)
         except Exception as e:

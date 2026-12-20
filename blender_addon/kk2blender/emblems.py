@@ -48,7 +48,7 @@ def _make_transparent(mat):
 
 def hide_empty(records: dict, log=print) -> int:
     """Draws every empty emblem material of the .blend (records: {material name: game record}, as
-    vertex_lights.bundle_material_info gives them) and the outline copies on the same meshes fully
+    toon_lights.bundle_material_info gives them) and the outline copies on the same meshes fully
     transparent. Returns the materials changed."""
     import bpy
     from . import outlines

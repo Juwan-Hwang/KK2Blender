@@ -43,10 +43,11 @@ class Preset:
 
 PRESETS = {
     p.id: p for p in (
-        Preset("studio", "Studio match", "Studio's own lights as they were set, with Studio's ambient.",
-               (0.55, 0.55, 0.58), 0.8, (), keep_studio_lights=True),
+        Preset("studio", "Studio lights", "Studio's own lights as they were set, as real Blender lights, "
+               "with Unity's ambient light as the world. The default.",
+               (0.40, 0.40, 0.40), 1.0, (), keep_studio_lights=True),
         Preset("soft", "Soft anime", "A soft key from the upper left of the camera, a gentle fill and a "
-               "thin rim; clean, even skin. The default.",
+               "thin rim; clean, even skin.",
                (0.62, 0.64, 0.70), 0.7,
                (Sun("Key", 35, 40, 3.2, (1.0, 0.97, 0.93), 4.0),
                 Sun("Fill", -50, 10, 0.8, (0.88, 0.92, 1.0), 15.0, shadow=False),
@@ -91,12 +92,19 @@ def remove_rig():
     bpy.data.objects.remove(rig)
 
 
+def srgb_to_linear(c):
+    import numpy as np
+    c = np.clip(np.asarray(c, dtype=np.float64), 0.0, None)
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
 def studio_world(preset_id: str, ambient) -> tuple:
     """The world colour for a preset: Studio match takes the game's ambient light (scene.json
     effects.ambient, exporter 0.1.7+) when the export has it."""
     preset = PRESETS[preset_id]
     if preset.keep_studio_lights and ambient and len(ambient) >= 3:
-        return tuple(float(c) for c in ambient[:3])
+        # Unity's ambient light is a gamma colour; the world is linear
+        return tuple(float(c) for c in srgb_to_linear(ambient[:3]))
     return preset.world
 
 
@@ -105,8 +113,18 @@ def apply(preset_id: str, camera: bpy.types.Object | None, studio_lights=(), amb
     preset = PRESETS[preset_id]
     scene = bpy.context.scene
     _world(studio_world(preset_id, ambient), preset.world_strength)
+    if not preset.keep_studio_lights:
+        # the toon group swaps the world's share for xukmi's own ambient (toon_lights): a preset's
+        # world is a constant colour
+        from . import anim, toon_lights
+        curves = anim.Curves(scene, "KK2Blender Studio lights")
+        for fc in [fc for fc in curves.fcurves if fc.data_path == f'["{toon_lights.WORLD_AMBIENT}"]']:
+            curves.fcurves.remove(fc)
+        scene[toon_lights.WORLD_AMBIENT] = [float(c) * preset.world_strength for c in preset.world]
     remove_rig()
-    for obj in studio_lights:
+    from . import toon_lights
+    main = bpy.data.objects.get(toon_lights.SUN_NAME)
+    for obj in list(studio_lights) + ([main] if main is not None else []):
         obj.hide_render = obj.hide_viewport = not preset.keep_studio_lights
     if preset.suns:
         rig = bpy.data.objects.new(RIG_NAME, None)
@@ -158,7 +176,7 @@ def apply_background(folder, preset_id: str, frame_start: int = 1, log=print):
     frames = np.arange(len(look.get(ch, "clear_flags")), dtype=np.float64) + frame_start
     curves = anim.Curves(world.node_tree, "World (KK2Blender)")
     if PRESETS[preset_id].keep_studio_lights:
-        amb = look.ambient(ch)
+        amb = look.srgb_to_linear(look.ambient(ch))   # Unity's ambient is a gamma colour
         light_bg.inputs["Color"].default_value = (*amb[0], 1.0)
         if look.changes(amb):
             for i in range(3):

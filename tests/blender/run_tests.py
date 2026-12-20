@@ -1267,7 +1267,7 @@ def test_vertex_light_group_matches_math():
     """0.1.15: the xukmi point-light factor drawn by nodes equals vertex_lights.factor (Cycles, one quad
     per case, each quad's centre at (i, 0, 0) facing +Z)."""
     ef, sc = _ef_scene()
-    from kk2blender import vertex_lights as vl
+    from kk2blender import toon_lights as vl
     purple = ((0.95, 0.22, 0.99), 25.0 / 34.379 ** 2)
     white = ((0.9, 0.9, 0.9), 25.0 / 12.2 ** 2)
     cases = [  # (lights [(pos relative to the quad centre, col, atten0)], main delta, custom ambient)
@@ -1310,7 +1310,7 @@ def test_stock_light_level_matches_math_0_1_18():
     """0.1.18: the group's Stock output (KK's own lit shaders at the scene's ambient) equals
     vertex_lights.stock_factor."""
     ef, sc = _ef_scene()
-    from kk2blender import vertex_lights as vl
+    from kk2blender import toon_lights as vl
     cases = [((0.0, 0.0, 0.0), (0.4, 0.4, 0.4)), ((-0.0245,) * 3, (0.082, 0.095, 0.124)),
              ((-0.2, -0.1, 0.0), (0.6, 0.3, 0.1))]
     want, builders = [], []
@@ -1334,7 +1334,7 @@ def test_stock_light_level_matches_math_0_1_18():
 
 def test_vertex_lights_wire_into_xukmi_materials_only():
     ef, sc = _ef_scene()
-    from kk2blender import vertex_lights as vl
+    from kk2blender import toon_lights as vl
     mats = _ef_fake_kkbp_character(sc)
     mats[0]["kkbp_id"] = "cloth_a"
     ob = bpy.data.objects["body"]
@@ -1373,7 +1373,7 @@ def test_vertex_lights_wire_into_xukmi_materials_only():
 
 def test_vertex_light_slots_keyed_from_the_bake():
     reset()
-    from kk2blender import vertex_lights as vl
+    from kk2blender import toon_lights as vl
     sc = bpy.context.scene
     n = 4
     rows = np.zeros((n, 20))
@@ -1410,7 +1410,7 @@ def test_toon_split_rim_and_sun_0_1_18():
     sun is keyed from the brightest directional light and linked to the wired meshes alone, an empty
     emblem is drawn transparent, and a refresh rewires an older scene without doubling nodes."""
     ef, sc = _ef_scene()
-    from kk2blender import emblems, vertex_lights as vl
+    from kk2blender import emblems, toon_lights as vl
     assert vl.TOON_SPLIT
     mats = _ef_fake_kkbp_character(sc)
     mats[0]["kkbp_id"] = "hair"

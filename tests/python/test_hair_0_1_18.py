@@ -1,7 +1,7 @@
 """Add-on 0.1.18: the characters' main light, xukmi's KKP rim, empty emblems, subtitle size."""
 import numpy as np
 
-from kk2blender import emblems, texts, vertex_lights as vl
+from kk2blender import emblems, texts, toon_lights as vl
 
 
 def _light(rot_fwd, colour=(1, 1, 1), intensity=1.0, on=1.0, shadow=0.8, n=3):
@@ -68,15 +68,3 @@ def test_subtitle_fits_the_games_text_bounds():
     assert np.isclose(texts.rect_fit((0.0212 * 1.5, 0.00198), rect), 1 / 1.5)
     # a game height far below the width's is ignored
     assert np.isclose(texts.rect_fit((0.0212, 0.00198), [-0.0106, -1e-5, 0.0106, 1e-5]), 1.0)
-
-
-def test_kk_lit_shaders_take_the_scene_light_level():
-    # the bake's own level (KK's default ambient, a white main light) leaves the bake as it is
-    assert np.allclose(vl.stock_factor([0, 0, 0], [vl.BAKE_AMBIENT] * 3), 1.0)
-    # the PA-15 night forest: about 0.68, the level the in-game screenshot's skin fits
-    f = vl.stock_factor([-0.0245] * 3, vl.srgb_to_linear([0.318, 0.3405, 0.3885]))
-    assert np.all((f > 0.64) & (f < 0.74)), f
-    assert vl.takes_stock("Shader Forge/main_skin", "body")
-    assert not vl.takes_stock("xukmi/SkinPlus", "body")      # xukmi keeps its _CustomAmbient
-    assert not vl.takes_stock("Shader Forge/main_eye", "eye_l")
-    assert not vl.takes_stock(None, "body")

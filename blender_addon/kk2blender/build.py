@@ -26,7 +26,6 @@ class Extras:
     shutter: float = 0.5
     volumetric_fog: bool = False
     scene_vignette: bool = False      # Studio's / the post processing stack's vignette (off: dropped)
-    prop_scene_light: bool = True     # props and maps lit at Unity's ambient level (toon.set_scene_light)
     exposure: float = 0.0             # stops before the grading (effects.DEFAULT_EXPOSURE)
     subtitle_font: bool = False       # Text Plugin subtitles with a Blender font instead of the export's pictures
 
@@ -98,7 +97,7 @@ def trim_heap():
         pass
 
 
-def import_scene(path, lighting_preset="soft", render_preset="final", import_characters=True,
+def import_scene(path, lighting_preset="studio", render_preset="final", import_characters=True,
                  map_from_library=True, light_factor=1.0, extras: Extras | None = None) -> Report:
     report = Report()
     extras = extras or Extras()
@@ -129,22 +128,16 @@ def import_scene(path, lighting_preset="soft", render_preset="final", import_cha
     studio_lights = staging.build_lights(folder.scene_tracks, FRAME_START, stage, which=owners, factor=light_factor,
                                          shadows=effects_info.get("shadow", True) is not False)
     try:
-        from . import vertex_lights
-        vertex_lights.key_scene(scene, folder.scene_tracks, FRAME_START, report.info,
-                                shadows=effects_info.get("shadow", True) is not False,
-                                ambient=effects_info.get("ambient"))
+        from . import toon_lights
+        toon_lights.key_scene(scene, folder.scene_tracks, FRAME_START, report.info,
+                              shadows=effects_info.get("shadow", True) is not False,
+                              ambient=effects_info.get("ambient"))
     except Exception as e:  # a look match; never lose the scene over it
-        report.warn(f"Studio lights for the xukmi shaders not keyed: {e}")
+        report.warn(f"the characters' main light not built: {e}")
     look_channels = look.channels(folder.scene_tracks)
     toon_globals = look.toon_globals(look_channels, effects_info)
     staging.build_items(folder, FRAME_START, stage, log=report.info, toon_globals=toon_globals,
                         exact_subframes=extras.motion_blur)
-    if extras.prop_scene_light:
-        try:
-            from . import toon
-            toon.set_scene_light(effects_info.get("ambient") if effects_info else None, log=report.info)
-        except Exception as e:
-            report.warn(f"props' scene light not set: {e}")
     try:
         from . import texts
         texts.build(folder, FRAME_START, stage, log=report.warn, pictures=not extras.subtitle_font)
@@ -190,12 +183,13 @@ def import_scene(path, lighting_preset="soft", render_preset="final", import_cha
                     trim_heap()
 
     try:
-        from . import vertex_lights
-        vertex_lights.link_main_light(scene)
+        from . import toon_lights
+        toon_lights.link_characters(scene)
+        toon_lights.fit_point_lights(scene, report.info)
         from . import emblems
-        emblems.hide_empty(vertex_lights.bundle_material_info(report.info), report.info)
+        emblems.hide_empty(toon_lights.bundle_material_info(report.info), report.info)
     except Exception as e:  # a look match; never lose the scene over it
-        report.warn(f"the character light's shadows not linked: {e}")
+        report.warn(f"the lights not linked to the characters: {e}")
     aspect = 16 / 9
     screen = folder.scene.get("screen")
     if screen and screen[1]:
@@ -242,3 +236,51 @@ def import_scene(path, lighting_preset="soft", render_preset="final", import_cha
     scene.frame_set(FRAME_START)
     report.info(f"scene built in {time.time() - started:.1f} s: {folder.frame_count} frames at {folder.fps} fps")
     return report
+
+
+def refresh_lights(folder, log=print, light_factor: float = 1.0) -> int:
+    """Brings a scene imported by an older add-on to 0.1.19's real lights: Studio's and the map's
+    lights built again (linear colour, the toon materials' units), the characters' main sun, Unity's
+    ambient as the world (linear, per frame), the toon groups on the characters, props and maps, and
+    the "Studio lights" preset. Returns the lights built."""
+    import numpy as np
+    from . import anim, look, toon, toon_lights
+    scene = bpy.context.scene
+    stage = None
+    for obj in [o for o in bpy.data.objects if o.type == "LIGHT" and o.get("kk2b_owner") is not None]:
+        stage = stage or (obj.users_collection[0] if obj.users_collection else None)
+        data = obj.data
+        bpy.data.objects.remove(obj)
+        if data is not None and data.users == 0:
+            bpy.data.lights.remove(data)
+    if stage is None:
+        stage = scene.collection
+    effects_info = folder.scene.get("effects") or {}
+    owners = ("studio_light", "camera", "map")
+    lights = staging.build_lights(folder.scene_tracks, scene.frame_start, stage, which=owners, factor=light_factor,
+                                  shadows=effects_info.get("shadow", True) is not False)
+    toon_lights.key_scene(scene, folder.scene_tracks, scene.frame_start, log, ambient=effects_info.get("ambient"))
+    toon_lights.refresh_materials(log)
+    toon.refresh(log)
+    lighting.apply("studio", scene.camera, lights, ambient=effects_info.get("ambient"))
+    world = scene.world
+    ch = look.channels(folder.scene_tracks)
+    if world is not None and world.node_tree is not None and ch is not None:
+        bg = next((n for n in world.node_tree.nodes if n.type == "BACKGROUND" and n.name != lighting.CAMERA_BG), None)
+        if bg is not None:
+            amb = look.srgb_to_linear(look.ambient(ch))
+            path = f'nodes["{bg.name}"].inputs[0].default_value'
+            curves = anim.Curves(world.node_tree, "World (KK2Blender)")
+            for fc in [fc for fc in curves.fcurves if fc.data_path == path]:
+                curves.fcurves.remove(fc)
+            bg.inputs["Color"].default_value = (*amb[0], 1.0)
+            bg.inputs["Strength"].default_value = 1.0
+            if look.changes(amb):
+                frames = np.arange(len(amb), dtype=np.float64) + scene.frame_start
+                for i in range(3):
+                    curves.curve(path, i, frames, amb[:, i], group="Ambient")
+            log("world: Unity's ambient light %.3f %.3f %.3f (linear)" % tuple(amb[0]))
+    toon_lights.link_characters(scene)
+    toon_lights.fit_point_lights(scene, log)
+    log(f"{len(lights)} Studio/map light(s) built as real lights")
+    return len(lights)

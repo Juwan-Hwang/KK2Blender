@@ -274,8 +274,8 @@ def lut_images(folder_path, look_info: dict | None) -> list:
 # Scene exposure before the grading, in stops; 0 leaves the render as it is. The game's grading can be
 # steep (the PA-15 scene's stack and Amplify LUTs take linear 0.1 to black and 0.7 to near white), so a
 # small brightness error before it shows as clipped white or crushed black after it. The PA-15 scene's
-# white hair and skin came out clipped because Studio's spot light was counted in xukmi's vertex
-# light slots (vertex_lights.takes_slot), not because the render is too bright as a whole: with that
+# white hair and skin came out clipped in 0.1.16 because Studio's spot light lit xukmi's shaders, which
+# the game's don't (0.1.19 leaves spot lights off the characters, toon_lights.link_characters): with that
 # fixed, frame 1 at 0 matches an in-game screenshot of the same shot on skin, hair and clothes within a
 # few levels, and -1 (the default for a while in 0.1.17's work) made them grey and pink. The import
 # option stays for scenes that need it.
