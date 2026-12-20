@@ -56,11 +56,16 @@ SLOTS = 4                     # Unity's vertex light slots (unity_4LightPos*)
 MAIN = "kk2b_vl_main"         # main (character) light colour minus the bake's white, linear
 MAIN_DIR = "kk2b_main_dir"    # direction to the character light, Blender world space
 MAIN_ON = "kk2b_main_on"      # 1 where the export has the character light
+MAIN_SHADOW = "kk2b_main_shadow"  # 1 where the main-light sun draws the character light's shadows
+SUN_NAME = "KK2Blender character light"
+RECEIVERS = "KK2Blender character light receivers"
+SUN_STRENGTH = 1000.0         # the sun only measures shadow (see _group); it lights nothing else
+SHADOW_FROM, SHADOW_TO = 0.3, 0.6
 PROPS = ("pos", "col", "atten")
 # KK's character ramp (_RampG) as the add-on approximates it (the game's texture isn't exported): a soft
 # step around N.L 0.3.
 RAMP_FROM, RAMP_TO = 0.25, 0.35
-TOON_SPLIT = False            # see the module notes
+TOON_SPLIT = True             # see the module notes
 GATE = 0.04                   # xukmi lights a pixel while Unity's attenuation is above this
 
 
@@ -184,6 +189,12 @@ def _group():
         return tree
     tree = bpy.data.node_groups.new(GROUP, "ShaderNodeTree")
     tree.interface.new_socket("Custom ambient", in_out="INPUT", socket_type="NodeSocketFloat")
+    tree.interface.new_socket("Rim color", in_out="INPUT", socket_type="NodeSocketColor")
+    tree.interface.new_socket("Rim intensity", in_out="INPUT", socket_type="NodeSocketFloat")
+    tree.interface.new_socket("Rim soft", in_out="INPUT", socket_type="NodeSocketFloat")
+    tree.interface.new_socket("Rim on", in_out="INPUT", socket_type="NodeSocketFloat")
+    tree.interface.new_socket("Rim", in_out="OUTPUT", socket_type="NodeSocketFloat")
+    tree.interface.new_socket("Rim target", in_out="OUTPUT", socket_type="NodeSocketColor")
     tree.interface.new_socket("Factor", in_out="OUTPUT", socket_type="NodeSocketColor")
     tree.interface.new_socket("Toon", in_out="OUTPUT", socket_type="NodeSocketFloat")
     tree.interface.new_socket("On", in_out="OUTPUT", socket_type="NodeSocketFloat")
@@ -262,23 +273,87 @@ def _group():
     k = math("DIVIDE", 0.6, math("ADD", 0.6, gin.outputs["Custom ambient"]))
     out = vmath("ADD", (1.0, 1.0, 1.0), vmath("SCALE", light, scale=k))
     links.new(out, gout.inputs["Factor"])
-    lambert = math("ADD", math("MAXIMUM", vmath("DOT_PRODUCT", normal, attr(MAIN_DIR, "Vector")), 0.0, clamp=True), strength)
-    links.new(toon(lambert), gout.inputs["Toon"])
+    ndl_main = math("MAXIMUM", vmath("DOT_PRODUCT", normal, attr(MAIN_DIR, "Vector")), 0.0, clamp=True)
+    lambert = math("ADD", ndl_main, strength)
+    # The character light's shadow map: what EEVEE's main-light sun (build_main_light), linked to the
+    # characters alone at SUN_STRENGTH, puts on a white diffuse is N.L times its shadow over pi; that
+    # over N.L is the light's visibility (0 where the surface faces away: Unity's shadow map shades
+    # those too, the surface in front of them occludes them).
+    diffuse = nodes.new("ShaderNodeBsdfDiffuse")
+    diffuse.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+    links.new(normal, diffuse.inputs["Normal"])
+    to_rgb = nodes.new("ShaderNodeShaderToRGB")
+    links.new(diffuse.outputs[0], to_rgb.inputs[0])
+    grey = nodes.new("ShaderNodeRGBToBW")
+    links.new(to_rgb.outputs["Color"], grey.inputs[0])
+    seen = math("DIVIDE", math("MULTIPLY", grey.outputs[0], np.pi / SUN_STRENGTH), math("MAXIMUM", ndl_main, 0.02))
+    visible = nodes.new("ShaderNodeMapRange")
+    visible.interpolation_type = "SMOOTHSTEP"
+    visible.inputs["From Min"].default_value = SHADOW_FROM
+    visible.inputs["From Max"].default_value = SHADOW_TO
+    links.new(seen, visible.inputs["Value"])
+    shadow_on = math("GREATER_THAN", attr(MAIN_SHADOW, "Fac"), 0.5)
+    # Without the sun (shadows off in Studio, or a scene from an older add-on) only N.L > 0 counts.
+    lit = math("ADD", math("MULTIPLY", shadow_on, visible.outputs["Result"]),
+               math("MULTIPLY", math("SUBTRACT", 1.0, shadow_on), math("GREATER_THAN", ndl_main, 0.0)))
+    links.new(math("MULTIPLY", toon(lambert), lit), gout.inputs["Toon"])
     links.new(math("GREATER_THAN", attr(MAIN_ON, "Fac"), 0.5), gout.inputs["On"])
+    # xukmi's KKP rim: f = saturate((1 - max(0.1, N.V))^soft * intensity); the colour goes toward
+    # f * rim colour by rim alpha * f. View dependent, so the bake (a flat quad facing its camera, N.V 1)
+    # has none of it: the edges of every strand and fold the game darkens toward the rim colour.
+    ndv = math("MAXIMUM", vmath("DOT_PRODUCT", geo.outputs["Normal"], geo.outputs["Incoming"]), 0.1)
+    fres = math("MULTIPLY", math("POWER", math("SUBTRACT", 1.0, ndv), gin.outputs["Rim soft"]),
+                gin.outputs["Rim intensity"], clamp=True)
+    links.new(math("MULTIPLY", fres, gin.outputs["Rim on"]), gout.inputs["Rim"])
+    target = nodes.new("ShaderNodeMix")
+    target.data_type, target.blend_type = "RGBA", "MULTIPLY"
+    target.inputs["Factor"].default_value = 1.0
+    links.new(gin.outputs["Rim color"], target.inputs["A"])
+    fres_rgb = nodes.new("ShaderNodeCombineColor")
+    for c in ("Red", "Green", "Blue"):
+        links.new(fres, fres_rgb.inputs[c])
+    links.new(fres_rgb.outputs[0], target.inputs["B"])
+    links.new(target.outputs["Result"], gout.inputs["Rim target"])
     return tree
 
 
-def apply_to_material(mat, ambient: float, tint: bool = True, toon: bool = True) -> bool:
+def kkp_rim(colors: dict | None, floats: dict | None) -> dict | None:
+    """xukmi's KKP rim settings of a material (linear rim colour, intensity, softness, as diffuse), or
+    None when its rim is off (`_UseKKPRim` 0 or a transparent rim colour)."""
+    colors, floats = colors or {}, floats or {}
+    c = colors.get("_KKPRimColor")
+    if c is None or float(floats.get("_UseKKPRim", 0.0)) < 0.5:
+        return None
+    alpha = float(c[3]) if len(c) > 3 else 1.0
+    if alpha <= 0.0:
+        return None
+    return {"color": [float(x) for x in srgb_to_linear(np.asarray(c[:3], dtype=np.float64))],
+            "alpha": alpha,
+            "intensity": float(floats.get("_KKPRimIntensity", 0.5)),
+            "soft": float(floats.get("_KKPRimSoft", 1.5)),
+            "as_diffuse": float(floats.get("_KKPRimAsDiffuse", 0.0)) > 0.5}
+
+
+def rim_reference(colour, ndv, rim: dict):
+    """Reference for the nodes: a colour after xukmi's KKP rim at N.V `ndv`."""
+    f = float(np.clip((1.0 - max(0.1, float(ndv))) ** rim["soft"] * rim["intensity"], 0.0, 1.0))
+    a = f * rim["alpha"]
+    return (1.0 - a) * np.asarray(colour, dtype=np.float64) + a * f * np.asarray(rim["color"], dtype=np.float64)
+
+
+def apply_to_material(mat, ambient: float, tint: bool = True, toon: bool = True, rim: dict | None = None) -> bool:
     """Puts the group in front of the Light and Dark inputs of a KKBP Light Dark material: `tint` the
     lights' colour factor on both bakes (xukmi), `toon` the game's light/dark split fed to both inputs."""
     tree = mat.node_tree
-    if tree is None or tree.nodes.get(NODE) is not None or not (tint or toon):
+    if tree is None or tree.nodes.get(NODE) is not None or not (tint or toon or rim):
         return False
     shader = tree.nodes.get("shader")
     if shader is None or shader.type != "GROUP" or "Light" not in shader.inputs or "Dark" not in shader.inputs:
         return False
     light_in, dark_in = shader.inputs["Light"], shader.inputs["Dark"]
     if not (light_in.is_linked and dark_in.is_linked):
+        return False
+    if not (tint or toon or rim):
         return False
     x, y = shader.location.x, shader.location.y
     group = tree.nodes.new("ShaderNodeGroup")
@@ -302,9 +377,23 @@ def apply_to_material(mat, ambient: float, tint: bool = True, toon: bool = True)
         return n.outputs["Result"]
 
     light, dark = light_in.links[0].from_socket, dark_in.links[0].from_socket
+    if rim:
+        group.inputs["Rim color"].default_value = (*rim["color"], 1.0)
+        group.inputs["Rim intensity"].default_value = rim["intensity"]
+        group.inputs["Rim soft"].default_value = rim["soft"]
+        group.inputs["Rim on"].default_value = rim["alpha"]
+
+    def add_rim(light, dark, at):
+        light = mix("Rim light", light, group.outputs["Rim target"], group.outputs["Rim"], at=(at, 150))
+        dark = mix("Rim dark", dark, group.outputs["Rim target"], group.outputs["Rim"], at=(at, -150))
+        return light, dark
+    if rim and rim["as_diffuse"]:
+        light, dark = add_rim(light, dark, -180)
     if tint:
         light = mix("Light", light, group.outputs["Factor"], 1.0, "MULTIPLY", (0, 150))
         dark = mix("Dark", dark, group.outputs["Factor"], 1.0, "MULTIPLY", (0, -150))
+    if rim and not rim["as_diffuse"]:
+        light, dark = add_rim(light, dark, 90)
     if toon:
         split = mix("Toon", dark, light, group.outputs["Toon"], at=(180, 0))
         light = mix("Toon light", light, split, group.outputs["On"], at=(360, 150))
@@ -312,6 +401,178 @@ def apply_to_material(mat, ambient: float, tint: bool = True, toon: bool = True)
     tree.links.new(light, light_in)
     tree.links.new(dark, dark_in)
     return True
+
+
+def sun_rotations(to: np.ndarray) -> np.ndarray:
+    """(n, 3) Euler XYZ angles that point a Blender sun (which shines down its local -Z) away from
+    `to`, the per-frame direction to the light, kept continuous from frame to frame."""
+    from mathutils import Vector
+    out, prev = [], None
+    for v in np.asarray(to, dtype=np.float64):
+        vec = Vector(v) if np.linalg.norm(v) > 1e-9 else Vector((0.0, 0.0, 1.0))
+        e = vec.to_track_quat("Z", "Y").to_euler("XYZ")
+        if prev is not None:
+            e.make_compatible(prev)
+        prev = e
+        out.append(tuple(e))
+    return np.asarray(out, dtype=np.float64)
+
+
+def build_main_light(scene, to: np.ndarray, frames: np.ndarray, cast: bool):
+    """The sun that measures the character light's shadows for the toon split (see _group): aimed down
+    the main light per frame, linked to the characters alone (link_main_light) as receivers and as
+    shadow casters (the game's character light lights and shadows only the characters' layer)."""
+    import bpy
+    from . import anim
+    obj = bpy.data.objects.get(SUN_NAME)
+    if obj is None or obj.type != "LIGHT":
+        data = bpy.data.lights.new(SUN_NAME, "SUN")
+        obj = bpy.data.objects.new(SUN_NAME, data)
+        scene.collection.objects.link(obj)
+    ld = obj.data
+    ld.energy = SUN_STRENGTH
+    ld.color = (1.0, 1.0, 1.0)
+    ld.angle = np.radians(0.5)
+    ld.use_shadow = bool(cast)
+    for attr_name, value in (("specular_factor", 0.0), ("volume_factor", 0.0)):
+        if hasattr(ld, attr_name):
+            setattr(ld, attr_name, value)
+    obj.rotation_mode = "XYZ"
+    rot = sun_rotations(to)
+    obj.rotation_euler = tuple(rot[0])
+    curves = anim.Curves(obj, f"{SUN_NAME} (KK2Blender)")
+    for fc in [fc for fc in curves.fcurves if fc.data_path == "rotation_euler"]:
+        curves.fcurves.remove(fc)
+    for c in range(3):
+        curves.curve("rotation_euler", c, frames, rot[:, c], group="Character light")
+    link_main_light(scene)
+    return obj
+
+
+def link_main_light(scene=None) -> int:
+    """Links the main-light sun to the meshes that wear a material this module wired, and nothing
+    else (left unlinked it would light every prop and the map at SUN_STRENGTH). Returns their count."""
+    import bpy
+    obj = bpy.data.objects.get(SUN_NAME)
+    if obj is None:
+        return 0
+    coll = bpy.data.collections.get(RECEIVERS)
+    if coll is None:
+        coll = bpy.data.collections.new(RECEIVERS)
+    for o in list(coll.objects):
+        coll.objects.unlink(o)
+    count = 0
+    for o in bpy.data.objects:
+        if o.type != "MESH":
+            continue
+        if any(m is not None and m.node_tree is not None and m.node_tree.nodes.get(NODE) is not None
+               for m in o.data.materials):
+            coll.objects.link(o)
+            count += 1
+    obj.light_linking.receiver_collection = coll
+    obj.light_linking.blocker_collection = coll
+    return count
+
+
+def _source(socket):
+    """The original source of a Light or Dark input, behind the nodes this module put in front of it."""
+    link = socket.links[0] if socket.is_linked else None
+    while link is not None and link.from_node.name.startswith(NODE + " "):
+        a = link.from_node.inputs["A"]
+        link = a.links[0] if a.is_linked else None
+    return link.from_socket if link is not None else None
+
+
+def remove_from_material(mat) -> tuple:
+    """Takes this module's nodes out of a material, relinking KKBP's Light and Dark bakes as they were.
+    Returns (was wired, had the tint)."""
+    tree = mat.node_tree
+    if tree is None or tree.nodes.get(NODE) is None:
+        return False, False
+    shader = tree.nodes.get("shader")
+    had_tint = tree.nodes.get(f"{NODE} Light") is not None
+    if shader is not None and "Light" in shader.inputs and "Dark" in shader.inputs:
+        light, dark = _source(shader.inputs["Light"]), _source(shader.inputs["Dark"])
+        if light is not None:
+            tree.links.new(light, shader.inputs["Light"])
+        if dark is not None:
+            tree.links.new(dark, shader.inputs["Dark"])
+    for n in [n for n in tree.nodes if n.name == NODE or n.name.startswith(NODE + " ")]:
+        tree.nodes.remove(n)
+    return True, had_tint
+
+
+def material_takes_toon(mat) -> bool:
+    """takes_toon for a material already in a .blend: its KKBP role, and its name standing in for the
+    game shader's."""
+    return takes_toon(mat.name, mat.get("kkbp_role"))
+
+
+def bundle_material_info(log=print) -> dict:
+    """{material name: game material record (shader, colors, floats)} for the KKBP materials of a
+    .blend, read from the materials.json of the bundle each mesh came from (`kkbp_bundle`)."""
+    import bpy
+    import json
+    from pathlib import Path
+    cache, out = {}, {}
+    for obj in bpy.data.objects:
+        path = obj.get("kkbp_bundle") if obj.type == "MESH" else None
+        if not path:
+            continue
+        if path not in cache:
+            try:
+                records = json.loads((Path(path) / "materials.json").read_text(encoding="utf-8"))
+                records = records if isinstance(records, list) else records.get("materials", [])
+                cache[path] = {r.get("id"): r for r in records if isinstance(r, dict)}
+            except (OSError, ValueError) as e:
+                log(f"materials of {path} not read: {e}")
+                cache[path] = {}
+        for mat in obj.data.materials:
+            if mat is not None and mat.get("kkbp_id") in cache[path]:
+                out.setdefault(mat.name, cache[path][mat.get("kkbp_id")])
+    return out
+
+
+def refresh_materials(log=print) -> int:
+    """Rewires every KKBP Light Dark material of a scene imported by an older add-on to this one's
+    lights: the tint on xukmi materials, the KKP rim where the game material has it, the toon split
+    where TOON_SPLIT and the material take it. Returns the materials wired."""
+    import bpy
+    from . import outlines
+    info = bundle_material_info(log)
+    old = bpy.data.node_groups.get(GROUP)
+    if old is not None:
+        old.name = GROUP + " (old)"
+    wired = shaded = rims = 0
+    for mat in bpy.data.materials:
+        tree = mat.node_tree
+        if tree is None or mat.get("kkbp_id") is None or outlines.is_outline(mat):
+            continue
+        group = tree.nodes.get(NODE)
+        ambient = float(group.inputs["Custom ambient"].default_value) if group is not None else custom_ambient(None)
+        _, had_tint = remove_from_material(mat)
+        rec = info.get(mat.name)
+        if rec is not None:
+            shader = rec.get("shader")
+            tint = takes_point_lights(shader, rec.get("floats"))
+            ambient = custom_ambient(rec.get("colors"))
+            toon = TOON_SPLIT and takes_toon(shader, rec.get("role"))
+            rim = kkp_rim(rec.get("colors"), rec.get("floats")) if (shader or "").startswith("xukmi/") else None
+        else:
+            tint, toon, rim = had_tint, TOON_SPLIT and material_takes_toon(mat), None
+        try:
+            if apply_to_material(mat, ambient, tint, toon, rim):
+                wired += 1
+                shaded += toon
+                rims += rim is not None
+        except Exception as e:
+            log(f"Studio lights not wired on {mat.name}: {e}")
+    if old is not None and old.users == 0:
+        bpy.data.node_groups.remove(old)
+    link_main_light()
+    log(f"Studio lights rewired on {wired} material(s): the character light's toon split on {shaded}, "
+        f"the KKP rim on {rims}")
+    return wired
 
 
 def apply_character(parts, bundle, log=print) -> int:
@@ -332,8 +593,9 @@ def apply_character(parts, bundle, log=print) -> int:
                 continue
             tint = takes_point_lights(m.shader, m.floats)
             toon = TOON_SPLIT and takes_toon(m.shader, getattr(m, "role", None))
+            rim = kkp_rim(m.colors, m.floats) if (m.shader or "").startswith("xukmi/") else None
             try:
-                if apply_to_material(mat, custom_ambient(m.colors), tint, toon):
+                if apply_to_material(mat, custom_ambient(m.colors), tint, toon, rim):
                     tinted += tint
                     shaded += toon
             except Exception as e:  # a look match; never lose the character over it
@@ -345,25 +607,72 @@ def apply_character(parts, bundle, log=print) -> int:
     return tinted + shaded
 
 
-def key_scene(scene, tracks, frame_start: int, log=print) -> int:
+CHARA_LAYER = 10              # KK draws the characters on Unity layer 10 ("Chara")
+
+
+def lights_characters(meta: dict) -> bool:
+    """Whether a baked directional light can be the characters' main light: Studio's character light,
+    and any other directional light whose culling mask takes the characters' layer (a Studio
+    directional light item, culling mask -1, does)."""
+    if meta.get("type") != "directional":
+        return False
+    if item_state_is_chara_light(meta):
+        return True
+    mask = meta.get("culling_mask")
+    return mask is not None and (int(mask) >> CHARA_LAYER) & 1 == 1
+
+
+def item_state_is_chara_light(meta: dict) -> bool:
+    from . import item_state
+    return item_state.is_chara_light(meta)
+
+
+def light_importance(data: np.ndarray) -> np.ndarray:
+    """Per frame, how Unity ranks a directional light for the forward base pass: intensity times the
+    colour's grey level (0 while the light is off)."""
+    data = np.asarray(data, dtype=np.float64)
+    on = np.nan_to_num(data[:, 18]) > 0.5 if data.shape[1] > 18 else np.ones(len(data), dtype=bool)
+    c = np.nan_to_num(data[:, 12:15])
+    grey = 0.299 * c[:, 0] + 0.587 * c[:, 1] + 0.114 * c[:, 2]
+    return grey * np.nan_to_num(data[:, 15]) * on
+
+
+def pick_main(candidates: list, with_index: bool = False) -> tuple:
+    """The characters' main light per frame from [(data, rows)] of the directional lights that light
+    them: xukmi's and KK's character shaders have only a forward base pass, which draws Unity's
+    brightest directional light and no other. Returns (colour (n, 3) linear, direction to it (n, 3)),
+    or (None, None) without candidates."""
+    if not candidates:
+        return None, None
+    rank = np.stack([light_importance(d) for d, _ in candidates], axis=1)
+    best = np.argmax(rank, axis=1)
+    cols = np.stack([r["col"] for _, r in candidates], axis=1)
+    dirs = np.stack([main_dir(d) for d, _ in candidates], axis=1)
+    idx = np.arange(len(best))
+    if with_index:
+        return cols[idx, best], dirs[idx, best], best
+    return cols[idx, best], dirs[idx, best]
+
+
+def key_scene(scene, tracks, frame_start: int, log=print, shadows: bool = True) -> int:
     """Keys the vertex light slots and the main light on the scene from the bake's lights: Studio's and
-    the map's point and spot lights, and Studio's character light. Returns the slots used."""
-    from . import anim, item_state, pose, space
+    the map's point lights, and the characters' main light (the brightest directional light that
+    lights them, per frame: Studio's character light or a Studio directional light). Returns the
+    slots used."""
+    from . import anim, pose, space
     if tracks is None:
         return 0
     info = tracks.header.get("lights", {})
     n = None
-    lights, main, main_to = [], None, None
+    lights, mains = [], []
     for name, meta in info.items():
         if name not in tracks:
             continue
         data = pose.fill_gaps(tracks.full(name))
         n = len(data)
         rows = light_rows(data)
-        if item_state.is_chara_light(meta):
-            if main is None:
-                main = rows["col"]
-                main_to = main_dir(data)
+        if lights_characters(meta):
+            mains.append((data, rows))
             continue
         if not takes_slot(meta):
             continue
@@ -372,6 +681,7 @@ def key_scene(scene, tracks, frame_start: int, log=print) -> int:
         lights.append(rows)
     if n is None:
         return 0
+    main, main_to, best = pick_main(mains, with_index=True) if mains else (None, None, None)
     frames = np.arange(n, dtype=np.float64) + frame_start
     curves = anim.Curves(scene, "KK2Blender Studio lights")
     for fc in [fc for fc in curves.fcurves if fc.data_path.startswith(('["kk2b_vl', '["kk2b_main'))]:
@@ -388,15 +698,28 @@ def key_scene(scene, tracks, frame_start: int, log=print) -> int:
             scene[key] = [float(x) for x in v[0]] if v.shape[1] == 3 else float(v[0, 0])
             for c in range(v.shape[1]):
                 curves.curve(f'["{key}"]', c if v.shape[1] == 3 else 0, frames, v[:, c], group="Studio lights")
-    to = main_to if main_to is not None else np.zeros((n, 3))
+    to = np.nan_to_num(main_to) if main_to is not None else np.zeros((n, 3))
     scene[MAIN_DIR] = [float(x) for x in to[0]]
     scene[MAIN_ON] = 1.0 if main_to is not None else 0.0
     for c in range(3):
         curves.curve(f'["{MAIN_DIR}"]', c, frames, to[:, c], group="Studio lights")
-    delta = (main if main is not None else np.ones((n, 3))) - 1.0
+    from . import item_state
+    if main_to is not None and shadows:
+        cast = np.stack([item_state.light_shadow(d) for d, _ in mains], axis=1)[np.arange(n), best].astype(np.float64)
+    else:
+        cast = np.zeros(n)
+    scene[MAIN_SHADOW] = float(cast[0])
+    curves.curve(f'["{MAIN_SHADOW}"]', 0, frames, cast, group="Studio lights", interpolation="CONSTANT")
+    try:
+        build_main_light(scene, to, frames, np.any(cast > 0.5))
+    except Exception as e:  # a look match; never lose the scene over it
+        log(f"the character light's shadows not drawn: {e}")
+    delta = (np.nan_to_num(main) if main is not None else np.ones((n, 3))) - 1.0
     scene[MAIN] = [float(x) for x in delta[0]]
     for c in range(3):
         curves.curve(f'["{MAIN}"]', c, frames, delta[:, c], group="Studio lights")
     if used:
         log(f"Studio lights: {len(used)} point/spot light(s) in the xukmi shaders' vertex light slots")
+    if len(mains) > 1:
+        log(f"the characters' main light: the brightest of {len(mains)} directional lights, per frame")
     return len(used)
