@@ -49,6 +49,23 @@ SUN_STRENGTH and linked to the wired meshes alone as receivers and shadow caster
 white diffuse through Shader to RGB, so EEVEE's shadow map stands in for Unity's. The 0.1.15 audit saw
 the dark bake on the lit side because the split then had no shadow and ramped the wrong light.
 
+KK's own lit shaders (Shader Forge main_skin, main_opaque and the rest; the PA-15 scene's skin and face)
+have no `_CustomAmbient`: xukmi added that property to replace the ambient term of the same formula,
+light colour x 0.6 + ambient, which in KK's shaders is the scene's (Unity's ambient light, the map's
+time of day; inferred: xukmi documents the property as setting "the overall darkness", and the
+screenshot below fits it). The bake was drawn at KK's default 0.666 grey (its lit skin equals the
+skin texture: light 0.6 + linear ambient 0.4 = 1), so on those materials the game's colour is the
+bake times
+
+    stock factor = (0.6 x main light + scene ambient) / (0.6 + 0.4)
+
+(linear). On the PA-15 night forest (ambient 0.318 0.341 0.389) that is about 0.68: 0.1.18's first
+stills drew the skin at the bake's level and the steep grading took it to flat white, where the
+in-game screenshot of the same shot shows peach skin with its shading; at x 0.72 the skin and face
+match it. The ambient reaches the materials as `kk2b_stock_delta`, (scene ambient - 0.4) / 1.0, keyed
+per frame from the export's effects channel; a scene without it reads 0, which leaves the bake's
+level. xukmi materials keep their `_CustomAmbient` (the white hair, xukmi, matches the game as it is).
+
 xukmi's KKP rim (`_UseKKPRim`): toward the edges of every strand and fold, the drawn colour goes to
 rim colour x f by f, f = saturate((1 - max(0.1, N.V))^soft x intensity). It depends on the view, so
 KKBP's bake (a flat quad facing its camera) has none of it, and white hair drew as one flat white once
@@ -66,6 +83,7 @@ MAIN = "kk2b_vl_main"         # main (character) light colour minus the bake's w
 MAIN_DIR = "kk2b_main_dir"    # direction to the character light, Blender world space
 MAIN_ON = "kk2b_main_on"      # 1 where the export has the character light
 MAIN_SHADOW = "kk2b_main_shadow"  # 1 where the main-light sun draws the character light's shadows
+STOCK = "kk2b_stock_delta"   # (scene ambient - BAKE_AMBIENT) / (0.6 + BAKE_AMBIENT), linear, for KK's own shaders
 SUN_NAME = "KK2Blender character light"
 RECEIVERS = "KK2Blender character light receivers"
 SUN_STRENGTH = 1000.0         # the sun only measures shadow (see _group); it lights nothing else
@@ -123,6 +141,23 @@ def main_dir(data: np.ndarray) -> np.ndarray:
     fwd = (space.UNITY_TO_BLENDER @ m[:, :3, 2].T).T
     n = np.linalg.norm(fwd, axis=1, keepdims=True)
     return -fwd / np.where(n > 0, n, 1.0)
+
+
+BAKE_AMBIENT = 0.4           # KK's default ambient (0.666 grey) as linear: the level the bake was drawn at
+
+
+def takes_stock(shader: str | None, role: str | None) -> bool:
+    """Whether a material is drawn by one of KK's own lit shaders, whose ambient term is the scene's
+    (see the module notes): a toon-shaded material whose shader isn't xukmi's."""
+    return bool(shader) and not shader.startswith("xukmi/") and takes_toon(shader, role)
+
+
+def stock_factor(main_delta, scene_ambient) -> np.ndarray:
+    """Reference for the nodes: the colour factor on the bake of a KK lit-shader material, from the main
+    light colour minus white and the scene's ambient light (both linear)."""
+    k = 0.6 / (0.6 + BAKE_AMBIENT)
+    return (1.0 + k * np.asarray(main_delta, dtype=np.float64)
+            + (np.asarray(scene_ambient, dtype=np.float64) - BAKE_AMBIENT) / (0.6 + BAKE_AMBIENT))
 
 
 def custom_ambient(colors: dict | None) -> float:
@@ -207,6 +242,7 @@ def _group():
     tree.interface.new_socket("Factor", in_out="OUTPUT", socket_type="NodeSocketColor")
     tree.interface.new_socket("Toon", in_out="OUTPUT", socket_type="NodeSocketFloat")
     tree.interface.new_socket("On", in_out="OUTPUT", socket_type="NodeSocketFloat")
+    tree.interface.new_socket("Stock", in_out="OUTPUT", socket_type="NodeSocketColor")
     nodes, links = tree.nodes, tree.links
     gin = nodes.new("NodeGroupInput")
     gout = nodes.new("NodeGroupOutput")
@@ -282,6 +318,9 @@ def _group():
     k = math("DIVIDE", 0.6, math("ADD", 0.6, gin.outputs["Custom ambient"]))
     out = vmath("ADD", (1.0, 1.0, 1.0), vmath("SCALE", light, scale=k))
     links.new(out, gout.inputs["Factor"])
+    stock = vmath("ADD", vmath("ADD", (1.0, 1.0, 1.0), vmath("SCALE", attr(MAIN, "Vector"), scale=0.6 / (0.6 + BAKE_AMBIENT))),
+                  attr(STOCK, "Vector"))
+    links.new(stock, gout.inputs["Stock"])
     ndl_main = math("MAXIMUM", vmath("DOT_PRODUCT", normal, attr(MAIN_DIR, "Vector")), 0.0, clamp=True)
     lambert = math("ADD", ndl_main, strength)
     # The character light's shadow map: what EEVEE's main-light sun (build_main_light), linked to the
@@ -350,11 +389,13 @@ def rim_reference(colour, ndv, rim: dict):
     return (1.0 - a) * np.asarray(colour, dtype=np.float64) + a * f * np.asarray(rim["color"], dtype=np.float64)
 
 
-def apply_to_material(mat, ambient: float, tint: bool = True, toon: bool = True, rim: dict | None = None) -> bool:
+def apply_to_material(mat, ambient: float, tint: bool = True, toon: bool = True, rim: dict | None = None,
+                      stock: bool = False) -> bool:
     """Puts the group in front of the Light and Dark inputs of a KKBP Light Dark material: `tint` the
-    lights' colour factor on both bakes (xukmi), `toon` the game's light/dark split fed to both inputs."""
+    lights' colour factor on both bakes (xukmi), `toon` the game's light/dark split fed to both inputs,
+    `stock` the scene's light level on both bakes (KK's own lit shaders, stock_factor)."""
     tree = mat.node_tree
-    if tree is None or tree.nodes.get(NODE) is not None or not (tint or toon or rim):
+    if tree is None or tree.nodes.get(NODE) is not None or not (tint or toon or rim or stock):
         return False
     shader = tree.nodes.get("shader")
     if shader is None or shader.type != "GROUP" or "Light" not in shader.inputs or "Dark" not in shader.inputs:
@@ -362,7 +403,7 @@ def apply_to_material(mat, ambient: float, tint: bool = True, toon: bool = True,
     light_in, dark_in = shader.inputs["Light"], shader.inputs["Dark"]
     if not (light_in.is_linked and dark_in.is_linked):
         return False
-    if not (tint or toon or rim):
+    if not (tint or toon or rim or stock):
         return False
     x, y = shader.location.x, shader.location.y
     group = tree.nodes.new("ShaderNodeGroup")
@@ -401,6 +442,9 @@ def apply_to_material(mat, ambient: float, tint: bool = True, toon: bool = True,
     if tint:
         light = mix("Light", light, group.outputs["Factor"], 1.0, "MULTIPLY", (0, 150))
         dark = mix("Dark", dark, group.outputs["Factor"], 1.0, "MULTIPLY", (0, -150))
+    elif stock:
+        light = mix("Stock light", light, group.outputs["Stock"], 1.0, "MULTIPLY", (0, 150))
+        dark = mix("Stock dark", dark, group.outputs["Stock"], 1.0, "MULTIPLY", (0, -150))
     if rim and not rim["as_diffuse"]:
         light, dark = add_rim(light, dark, 90)
     if toon:
@@ -567,10 +611,11 @@ def refresh_materials(log=print) -> int:
             ambient = custom_ambient(rec.get("colors"))
             toon = TOON_SPLIT and takes_toon(shader, rec.get("role"))
             rim = kkp_rim(rec.get("colors"), rec.get("floats")) if (shader or "").startswith("xukmi/") else None
+            stock = takes_stock(shader, rec.get("role"))
         else:
-            tint, toon, rim = had_tint, TOON_SPLIT and material_takes_toon(mat), None
+            tint, toon, rim, stock = had_tint, TOON_SPLIT and material_takes_toon(mat), None, False
         try:
-            if apply_to_material(mat, ambient, tint, toon, rim):
+            if apply_to_material(mat, ambient, tint, toon, rim, stock):
                 wired += 1
                 shaded += toon
                 rims += rim is not None
@@ -605,8 +650,9 @@ def apply_character(parts, bundle, log=print) -> int:
             tint = takes_point_lights(m.shader, m.floats)
             toon = TOON_SPLIT and takes_toon(m.shader, getattr(m, "role", None))
             rim = kkp_rim(m.colors, m.floats) if (m.shader or "").startswith("xukmi/") else None
+            stock = takes_stock(m.shader, getattr(m, "role", None))
             try:
-                if apply_to_material(mat, custom_ambient(m.colors), tint, toon, rim):
+                if apply_to_material(mat, custom_ambient(m.colors), tint, toon, rim, stock):
                     tinted += tint
                     shaded += toon
             except Exception as e:  # a look match; never lose the character over it
@@ -665,7 +711,26 @@ def pick_main(candidates: list, with_index: bool = False) -> tuple:
     return cols[idx, best], dirs[idx, best]
 
 
-def key_scene(scene, tracks, frame_start: int, log=print, shadows: bool = True) -> int:
+def scene_ambient(tracks, n: int, fallback=None) -> np.ndarray | None:
+    """(n, 3) Unity's ambient light per frame, linear, from the export's effects channel (0.1.8), else
+    the constant `fallback` (scene.json effects.ambient, gamma); None when neither has it."""
+    from . import look
+    try:
+        ch = look.channels(tracks)
+    except Exception:
+        ch = None
+    if ch:
+        rgb = np.stack([look.get(ch, f"ambient_{c}") for c in "rgb"], axis=1)
+        if len(rgb) and not np.isnan(rgb).any():
+            if len(rgb) != n:
+                rgb = rgb[:n] if len(rgb) > n else np.vstack([rgb, np.repeat(rgb[-1:], n - len(rgb), 0)])
+            return srgb_to_linear(rgb)
+    if fallback is not None and len(fallback) >= 3:
+        return np.repeat(srgb_to_linear(np.asarray(fallback, dtype=np.float64)[:3])[None], n, axis=0)
+    return None
+
+
+def key_scene(scene, tracks, frame_start: int, log=print, shadows: bool = True, ambient=None) -> int:
     """Keys the vertex light slots and the main light on the scene from the bake's lights: Studio's and
     the map's point lights, and the characters' main light (the brightest directional light that
     lights them, per frame: Studio's character light or a Studio directional light). Returns the
@@ -695,7 +760,7 @@ def key_scene(scene, tracks, frame_start: int, log=print, shadows: bool = True) 
     main, main_to, best = pick_main(mains, with_index=True) if mains else (None, None, None)
     frames = np.arange(n, dtype=np.float64) + frame_start
     curves = anim.Curves(scene, "KK2Blender Studio lights")
-    for fc in [fc for fc in curves.fcurves if fc.data_path.startswith(('["kk2b_vl', '["kk2b_main'))]:
+    for fc in [fc for fc in curves.fcurves if fc.data_path.startswith(('["kk2b_vl', '["kk2b_main', '["kk2b_stock'))]:
         curves.fcurves.remove(fc)  # a second import into this scene keys them afresh
     used = pick_slots(lights)
     for i in range(SLOTS):
@@ -729,6 +794,14 @@ def key_scene(scene, tracks, frame_start: int, log=print, shadows: bool = True) 
     scene[MAIN] = [float(x) for x in delta[0]]
     for c in range(3):
         curves.curve(f'["{MAIN}"]', c, frames, delta[:, c], group="Studio lights")
+    amb = scene_ambient(tracks, n, ambient)
+    stock = (amb - BAKE_AMBIENT) / (0.6 + BAKE_AMBIENT) if amb is not None else np.zeros((n, 3))
+    scene[STOCK] = [float(x) for x in stock[0]]
+    for c in range(3):
+        curves.curve(f'["{STOCK}"]', c, frames, stock[:, c], group="Studio lights")
+    if amb is not None:
+        f0 = stock_factor(delta[0], amb[0])
+        log("KK's own character shaders at the scene's light level %.2f %.2f %.2f" % tuple(f0))
     if used:
         log(f"Studio lights: {len(used)} point/spot light(s) in the xukmi shaders' vertex light slots")
     if len(mains) > 1:

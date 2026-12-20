@@ -131,7 +131,8 @@ def import_scene(path, lighting_preset="soft", render_preset="final", import_cha
     try:
         from . import vertex_lights
         vertex_lights.key_scene(scene, folder.scene_tracks, FRAME_START, report.info,
-                                shadows=effects_info.get("shadow", True) is not False)
+                                shadows=effects_info.get("shadow", True) is not False,
+                                ambient=effects_info.get("ambient"))
     except Exception as e:  # a look match; never lose the scene over it
         report.warn(f"Studio lights for the xukmi shaders not keyed: {e}")
     look_channels = look.channels(folder.scene_tracks)

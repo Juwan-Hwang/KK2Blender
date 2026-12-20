@@ -1306,6 +1306,32 @@ def test_vertex_light_group_matches_math():
     assert np.allclose(got, want, rtol=3e-3, atol=3e-3), (got, want)
 
 
+def test_stock_light_level_matches_math_0_1_18():
+    """0.1.18: the group's Stock output (KK's own lit shaders at the scene's ambient) equals
+    vertex_lights.stock_factor."""
+    ef, sc = _ef_scene()
+    from kk2blender import vertex_lights as vl
+    cases = [((0.0, 0.0, 0.0), (0.4, 0.4, 0.4)), ((-0.0245,) * 3, (0.082, 0.095, 0.124)),
+             ((-0.2, -0.1, 0.0), (0.6, 0.3, 0.1))]
+    want, builders = [], []
+    for i, (main, amb) in enumerate(cases):
+        want.append(vl.stock_factor(main, amb))
+        sc[f"case{i}_{vl.MAIN}"] = list(main)
+        sc[f"case{i}_{vl.STOCK}"] = list((np.array(amb) - vl.BAKE_AMBIENT) / (0.6 + vl.BAKE_AMBIENT))
+
+        def b(t, i=i):
+            g = vl._group().copy()
+            for nd in g.nodes:
+                if nd.bl_idname == "ShaderNodeAttribute":
+                    nd.attribute_name = f"case{i}_{nd.attribute_name}"
+            n = t.nodes.new("ShaderNodeGroup")
+            n.node_tree = g
+            return n.outputs["Stock"]
+        builders.append(b)
+    got = _ef_grid(sc, builders)
+    assert np.allclose(got, np.array(want), rtol=3e-3, atol=3e-3), (got, want)
+
+
 def test_vertex_lights_wire_into_xukmi_materials_only():
     ef, sc = _ef_scene()
     from kk2blender import vertex_lights as vl
@@ -1334,8 +1360,15 @@ def test_vertex_lights_wire_into_xukmi_materials_only():
         assert mix.inputs["B"].links[0].from_node.name == vl.NODE
     assert sh.inputs["Light alpha"].links[0].from_node.bl_idname == "ShaderNodeTexImage"
     assert abs(t.nodes[vl.NODE].inputs["Custom ambient"].default_value - 0.3936) < 1e-3
-    assert vl.NODE not in plain.node_tree.nodes and vl.NODE not in mats[1].node_tree.nodes
+    # 0.1.18: KK's own skin shader gets the scene's light level instead of the tint
+    psh = plain.node_tree.nodes["shader"]
+    for name in ("Light", "Dark"):
+        mix = psh.inputs[name].links[0].from_node
+        assert mix.name == f"{vl.NODE} Stock {name.lower()}" and mix.blend_type == "MULTIPLY", mix.name
+    assert vl.NODE not in mats[1].node_tree.nodes
+    count = len(plain.node_tree.nodes)
     assert vl.apply_character([ob], bundle, lines.append) == 0  # again: nothing doubles
+    assert len(plain.node_tree.nodes) == count
 
 
 def test_vertex_light_slots_keyed_from_the_bake():
