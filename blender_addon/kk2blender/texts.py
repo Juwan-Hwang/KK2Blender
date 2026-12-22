@@ -171,7 +171,9 @@ def _text_material(name: str, image, colour, frames, colour_track):
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
     if hasattr(mat, "surface_render_method"):
-        mat.surface_render_method = "BLENDED"
+        # Dithered, not blended: EEVEE orders blended surfaces by object origin only, so a character's
+        # blended eyes or hair could be drawn over the subtitles (sorting.py).
+        mat.surface_render_method = "DITHERED"
     mat.use_backface_culling = False
     t = mat.node_tree
     for n in list(t.nodes):

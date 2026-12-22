@@ -170,6 +170,18 @@ directional lights nor the characters' sun cast shadows in Blender (inferred fro
 face; see the module notes). Re-import, or run `build.refresh_lights(scenefile.open_folder(path))` on a
 scene imported with an older add-on.
 
+**Blended surfaces dithered** (add-on 0.1.20, `sorting.py`): EEVEE draws alpha-blended (BLENDED)
+materials without depth, one object after another ordered by the object's origin only. Every mesh of a
+character has its origin at the armature, which often stands metres from where the character is drawn,
+so a character's blended hair, hair copies, veils and see-through clothes were drawn in arbitrary order
+(see-through, washed-out hair) and a Studio cube held in front of the camera as a black screen could be
+drawn under the characters' eyes, or over their hair. Character materials (except the face overlays:
+eyes, eye whites, eyelines, eyebrows, eyelashes, eyelids, nose line, tears, gag eyes), item and map
+materials and subtitles now draw DITHERED, which writes depth and is right whatever the origin. The face
+overlays stay blended on the face, so with front hair that is not fully transparent the eyes and brows
+are hidden behind it (KK's per-character "eyes in front of hair" setting is not exported). Re-import to
+get it.
+
 **30 s trial render on the render board** (`tools/board/kk2b-try30.sh`, installed on the board as
 `/var/lib/kk2b-render/bin/kk2b-try30`): `kk2b-try30 [export folder | export name | newest] [--dry-run]
 [--res N] [--export-text] [--reimport]` imports the export with the installed add-on when it has no

@@ -1685,6 +1685,79 @@ def test_props_toon_group_real_lights_0_1_19():
     assert toon.refresh(lambda *a: None) is False
 
 
+def _flat_blended(name, rgb, alpha=1.0):
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    t = mat.node_tree
+    for n in list(t.nodes):
+        t.nodes.remove(n)
+    out = t.nodes.new("ShaderNodeOutputMaterial")
+    em = t.nodes.new("ShaderNodeEmission")
+    em.inputs["Color"].default_value = (*rgb, 1.0)
+    tr = t.nodes.new("ShaderNodeBsdfTransparent")
+    mix = t.nodes.new("ShaderNodeMixShader")
+    mix.inputs[0].default_value = alpha
+    t.links.new(tr.outputs[0], mix.inputs[1])
+    t.links.new(em.outputs[0], mix.inputs[2])
+    t.links.new(mix.outputs[0], out.inputs["Surface"])
+    mat.surface_render_method = "BLENDED"
+    return mat
+
+
+def test_blended_screen_cube_hides_far_eyes_0_1_20():
+    """A black blended plane just in front of the camera (Studio's black-screen cube) whose object origin
+    lies far behind the camera (the cube is parented to a map item whose root is there), and a red blended
+    plane ("the eyes") 3 m behind the black one. In the real scene EEVEE, ordering blended objects by
+    their origin, drew the black first and the eyes over it; this two-plane scene doesn't reproduce that
+    order on bpy 5.2 (the blended render already shows black), so it checks the fixed state only: with
+    the black material dithered (sorting.dither, as staging does for items) it writes depth and only
+    black shows."""
+    reset()
+    from kk2blender import sorting
+    sc = bpy.context.scene
+    bpy.ops.mesh.primitive_plane_add(size=2.0, location=(0.0, 0.0, -1.0))   # 3 m in front of the camera
+    eyes = bpy.context.object
+    eyes.data.materials.append(_flat_blended("eyes", (1.0, 0.0, 0.0)))
+    bpy.ops.mesh.primitive_plane_add(size=1.0, location=(0.0, 0.0, 0.0))
+    screen = bpy.context.object
+    screen.data.transform(Matrix.Translation((0.0, 0.0, -8.2)))   # geometry at z 1.8, 0.2 m in front ...
+    screen.location = (0.0, 0.0, 10.0)                             # ... origin 8 m behind the camera (z 2)
+    screen.data.materials.append(_flat_blended("m_koi_stu_kihon01_02", (0.0, 0.0, 0.0)))
+    cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
+    cam.location = (0.0, 0.0, 2.0)
+    cam.data.clip_start = 0.01
+    sc.collection.objects.link(cam)
+    sc.camera = cam
+    sc.render.resolution_x = sc.render.resolution_y = 16
+    sc.render.image_settings.file_format = "PNG"
+    sc.view_settings.view_transform = "Standard"
+    sc.world = bpy.data.worlds.new("w")
+    sc.world.color = (0.0, 0.0, 0.0)
+    tmp = Path(tempfile.mkdtemp())
+
+    def red():
+        out = tmp / "s.png"
+        sc.render.filepath = str(out)
+        bpy.ops.render.render(write_still=True)
+        img = bpy.data.images.load(str(out), check_existing=False)
+        px = np.array(img.pixels[:]).reshape(16, 16, img.channels)[..., :3]
+        return float(px[..., 0].max())
+
+    try:
+        sc.render.engine = "BLENDER_EEVEE"
+        sc.eevee.taa_render_samples = 4
+        before = red()
+    except Exception as e:
+        print("SKIP render check: EEVEE can't render here:", e)
+        before = None
+    assert sorting.dither(screen.data.materials) == ["m_koi_stu_kihon01_02"]
+    assert screen.data.materials[0].surface_render_method == "DITHERED"
+    if before is not None:
+        after = red()
+        print("red behind the black screen, blended / dithered:", before, after)
+        assert after < 0.02, after
+
+
 _WANT = [w for w in os.environ.get("KK2B_TESTS", "").split(",")] or [""]
 TESTS = [v for k, v in sorted(globals().items())
          if k.startswith("test_") and any(w in k for w in _WANT)]  # KK2B_TESTS: run a subset (comma-separated)

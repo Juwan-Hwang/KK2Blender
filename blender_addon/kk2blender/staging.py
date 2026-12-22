@@ -198,6 +198,10 @@ def build_items(folder, frame_start, collection, hide_rig_markers=True, log=prin
                 if part.type == "MESH":
                     for m in part.data.materials:
                         toon.apply(m)
+            # Blended item materials draw dithered: EEVEE sorts blended surfaces by object origin and
+            # a character's origin can lie anywhere (sorting.py).
+            from . import sorting
+            sorting.dither(m for part in parts if part.type == "MESH" for m in part.data.materials)
             try:
                 _apply_light_cancel(parts, state_for, frame_start)
                 _apply_shadow_tint(parts, state_for, toon_globals, frame_start)

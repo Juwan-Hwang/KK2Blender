@@ -797,6 +797,16 @@ def apply(ch, bundle, tracks, frame_start, log, export_folder=None, toon_globals
         outlines.apply(ch, log)
     except Exception as e:  # a look fix; never lose the character over it
         log(f"outlines not fixed: {e}")
+    try:
+        from . import sorting
+        role_of = {m.id: getattr(m, "role", None) for m in getattr(bundle, "materials", None) or []}
+        done = sorting.dither_character((m for o in ch.parts() if o.type == "MESH" for m in o.data.materials),
+                                        role_of)
+        if done:
+            log(f"{len(done)} alpha-blended hair/cloth materials now draw dithered (EEVEE sorts blended "
+                f"surfaces by object origin; the character's is the armature)")
+    except Exception as e:  # a look fix; never lose the character over it
+        log(f"blended materials not dithered: {e}")
     bake.apply_bones()
     bake.apply_root()
     bake.apply_face()
