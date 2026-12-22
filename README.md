@@ -182,6 +182,18 @@ overlays stay blended on the face, so with front hair that is not fully transpar
 are hidden behind it (KK's per-character "eyes in front of hair" setting is not exported). Re-import to
 get it.
 
+**PostProcessingEffect bloom and point-light falloff** (add-on 0.1.21, `look.py`, `effects.py`,
+`staging.py`): the post processing stack's bloom is drawn as the stack draws it (soft-knee threshold,
+its number of levels for the picture size, 2^(intensity / 10) - 1, its colour), before its colour
+grading, with Gaussian levels standing in for its pyramid; it lifts dark pieces next to white hair the
+way the game's haze does instead of leaving them for the grading to crush to black. Studio's own bloom
+keeps its glare stand-in, after the grading, only when the stack's bloom is off. A Studio point light now
+has a radius of a fifth of its range with soft falloff, which in EEVEE draws Unity's falloff
+1 / (1 + 25 d² / range²) at every distance; 0.1.19's inverse-square light fitted at the characters'
+centre lit what stood near the light many times brighter than the game (a floor light under PA-15 drew a
+magenta forearm and glove). Re-import, or run `build.refresh_lights(...)` and the effects again on an
+older blend.
+
 **30 s trial render on the render board** (`tools/board/kk2b-try30.sh`, installed on the board as
 `/var/lib/kk2b-render/bin/kk2b-try30`): `kk2b-try30 [export folder | export name | newest] [--dry-run]
 [--res N] [--export-text] [--reimport]` imports the export with the installed add-on when it has no

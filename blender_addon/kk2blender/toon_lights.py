@@ -154,16 +154,20 @@ def light_power(kind: str, intensity: float, range_: float, factor: float = 1.0)
     the toon materials measure (toon_lights.py). KK's shaders weight a light by 0.6 against the
     ambient, and Shader to RGB of a white diffuse reads a sun of strength S as S / pi, a light of P
     watts at distance d as P / (4 pi^2 d^2): a sun gets 0.6 pi I; a point or spot light gets the watts
-    that draw 0.6 I at a fifth of its range, so Blender's inverse square equals Unity's point light
-    falloff 1 / (1 + 25 d^2 / range^2) away from the light. Close to the characters Unity's falloff is
-    flat (xukmi's vertex lights don't fall off at all inside the range), so fit_point_lights moves the
-    0.6 I to the characters' distance once they are in."""
+    that draw 0.6 I at a fifth of its range. A point light also gets a radius of a fifth of its range
+    with soft falloff (point_radius), which reads P / (4 pi^2 (d^2 + R^2)): Unity's falloff
+    1 / (1 + 25 d^2 / range^2) at every distance, flat close to the light as the game draws it."""
     import math
     k = KK_LIGHT * intensity * factor
     if kind == "directional":
         return k * math.pi
     d = max(range_, 0.1) / 5.0
     return k * 4.0 * math.pi ** 2 * d * d
+
+
+def point_radius(range_):
+    """A point light's radius (m) for Unity's falloff: a fifth of its range (see light_power)."""
+    return np.maximum(np.asarray(range_, dtype=np.float64), 0.1) / 5.0
 
 
 def lights_only_characters(meta: dict) -> bool:
@@ -647,46 +651,6 @@ def link_characters(scene=None) -> int:
         if obj.data.type in ("SUN", "SPOT"):
             obj.light_linking.receiver_collection = excl
     return len(meshes)
-
-
-def fit_point_lights(scene, log=print) -> int:
-    """Scales each point light's watts (its keyed energy too) so it draws 0.6 I at the characters'
-    centre on the first frame, as xukmi's vertex lights do anywhere inside the light's range, instead
-    of at a fifth of the range (light_power): Blender's inverse square would make a light standing
-    next to the characters many times brighter than the game draws it. Returns the lights fitted."""
-    import bpy
-    from mathutils import Vector
-    meshes = character_meshes()
-    if not meshes:
-        return 0
-    scene.frame_set(scene.frame_start)
-    pts = [o.matrix_world @ Vector(c) for o in meshes for c in o.bound_box]
-    centre = sum(pts, Vector()) / len(pts)
-    done = 0
-    for obj in bpy.data.objects:
-        if obj.type != "LIGHT" or obj.data.type != "POINT" or not obj.get("kk2b_owner") or obj.get("kk2b_fitted"):
-            continue
-        ld = obj.data
-        rng = float(getattr(ld, "cutoff_distance", 10.0) or 10.0)
-        d = (obj.matrix_world.translation - centre).length
-        if d > rng:
-            continue                      # out of range: the game's vertex light doesn't reach them
-        k = (max(d, 0.1) / (max(rng, 0.1) / 5.0)) ** 2
-        ld.energy *= k
-        ad = ld.animation_data
-        if ad is not None and ad.action is not None:
-            from bpy_extras import anim_utils
-            bag = anim_utils.action_get_channelbag_for_slot(ad.action, ad.action_slot)
-            for fc in (bag.fcurves if bag is not None else ()):
-                if fc.data_path == "energy":
-                    for kp in fc.keyframe_points:
-                        kp.co[1] *= k
-                        kp.handle_left[1] *= k
-                        kp.handle_right[1] *= k
-        obj["kk2b_fitted"] = k
-        done += 1
-        log(f"{obj.name}: {ld.energy:.1f} W, 0.6 x its intensity at the characters ({d:.2f} m)")
-    return done
 
 
 def scene_ambient(tracks, n: int, fallback=None) -> np.ndarray | None:

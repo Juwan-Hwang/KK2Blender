@@ -185,7 +185,6 @@ def import_scene(path, lighting_preset="studio", render_preset="final", import_c
     try:
         from . import toon_lights
         toon_lights.link_characters(scene)
-        toon_lights.fit_point_lights(scene, report.info)
         from . import emblems
         emblems.hide_empty(toon_lights.bundle_material_info(report.info), report.info)
     except Exception as e:  # a look match; never lose the scene over it
@@ -281,6 +280,5 @@ def refresh_lights(folder, log=print, light_factor: float = 1.0) -> int:
                     curves.curve(path, i, frames, amb[:, i], group="Ambient")
             log("world: Unity's ambient light %.3f %.3f %.3f (linear)" % tuple(amb[0]))
     toon_lights.link_characters(scene)
-    toon_lights.fit_point_lights(scene, log)
     log(f"{len(lights)} Studio/map light(s) built as real lights")
     return len(lights)

@@ -401,6 +401,83 @@ def shadow_modes(values) -> tuple[np.ndarray, np.ndarray]:
 PP_MIRRORED = ("Bloom", "Vignette", "DepthOfField", "ColorGrading", "AmbientOcclusion", "MotionBlur",
                "ChromaticAberration")
 
+# The stack's bloom, written from its published algorithm: a soft-knee threshold (the threshold taken
+# from gamma to linear, knee = threshold x soft knee), a pyramid of floor(log2(max(w, h) / 2) +
+# min(diffusion, 10) - 10) levels from half resolution down, each blurred and added back up, the sum
+# times 2^(intensity / 10) - 1 and the colour (linear), added to the picture before the grading. The
+# compositor has no pyramid; each level stands as a Gaussian of PP_BLOOM_SIGMA0 x PP_BLOOM_STEP^i
+# pixels (i = 1..levels) at full weight, which follows a model of the pyramid's response to a small
+# bright patch within a few percent of its peak out to 80 px (1280 x 720). The previous stand-in (one
+# Blender glare above the threshold, without the knee) drew no bloom at all where the scene stays
+# under 1.0, and the haze the game lays over dark pieces next to white hair went missing: the
+# grading then took those pieces to black (PA-15 scene: the stack's bloom at intensity 5.78 lifts a
+# 0.07 grey beside the hair to ~0.10-0.14, where the scene's LUTs turn it dark purple, not black).
+PP_BLOOM_SIGMA0 = 0.6
+PP_BLOOM_STEP = 2.4
+
+
+def gamma_to_linear(x: float) -> float:
+    """Unity's Mathf.GammaToLinearSpace (the sRGB curve)."""
+    return float(srgb_to_linear(np.asarray([float(x)]))[0])
+
+
+def pp_bloom_plan(pb: dict | None, width: int, height: int) -> dict | None:
+    """The stack's bloom settings for a picture of width x height, None when it adds nothing."""
+    if not pb:
+        return None
+    intensity = float(pb.get("intensity") or 0.0)
+    gain = 2.0 ** (intensity / 10.0) - 1.0
+    if gain <= 1e-6:
+        return None
+    thr = gamma_to_linear(float(pb.get("threshold") if pb.get("threshold") is not None else 1.0))
+    soft = float(pb.get("softKnee") if pb.get("softKnee") is not None else 0.5)
+    knee = thr * soft + 1e-5
+    diffusion = float(pb.get("diffusion") if pb.get("diffusion") is not None else 7.0)
+    logs = np.log2(max(max(int(width), 2), max(int(height), 2)) / 2.0) + min(diffusion, 10.0) - 10.0
+    levels = int(np.clip(np.floor(logs), 1, 16))
+    c = pb.get("color")
+    tint = srgb_to_linear(list(c)[:3]) if isinstance(c, (list, tuple)) and len(c) >= 3 else np.ones(3)
+    return {"threshold": thr, "knee": knee, "clamp": float(pb.get("clamp") or 65472.0), "levels": levels,
+            "sigmas": [PP_BLOOM_SIGMA0 * PP_BLOOM_STEP ** i for i in range(1, levels + 1)],
+            "gain": gain, "tint": np.asarray(tint, dtype=np.float64)}
+
+
+def pp_bloom_prefilter(rgb, plan: dict) -> np.ndarray:
+    """What the bloom gathers from each pixel: the stack's quadratic soft-knee threshold."""
+    c = np.minimum(np.asarray(rgb, dtype=np.float64), plan["clamp"])
+    br = c.max(axis=-1, keepdims=True)
+    thr, knee = plan["threshold"], plan["knee"]
+    rq = np.clip(br - (thr - knee), 0.0, 2.0 * knee)
+    rq = rq * rq * (0.25 / knee)
+    return c * np.maximum(rq, br - thr) / np.maximum(br, 1e-4)
+
+
+def _gaussian(img: np.ndarray, sigma: float) -> np.ndarray:
+    r = max(int(np.ceil(3.0 * sigma)), 1)
+    x = np.arange(-r, r + 1)
+    k = np.exp(-0.5 * (x / sigma) ** 2)
+    k /= k.sum()
+    out = img
+    for axis in (0, 1):
+        pad = [(0, 0)] * out.ndim
+        pad[axis] = (r, r)
+        p = np.pad(out, pad, mode="constant")
+        acc = np.zeros_like(out)
+        for i, kv in enumerate(k):
+            sl = [slice(None)] * out.ndim
+            sl[axis] = slice(i, i + out.shape[axis])
+            acc += kv * p[tuple(sl)]
+        out = acc
+    return out
+
+
+def pp_bloom(img, plan: dict) -> np.ndarray:
+    """Reference for the compositor's bloom: the picture (h, w, 3, linear) with the bloom added."""
+    img = np.asarray(img, dtype=np.float64)
+    pre = pp_bloom_prefilter(img, plan)
+    bloom = sum(_gaussian(pre, s) for s in plan["sigmas"])
+    return img + bloom * plan["gain"] * plan["tint"]
+
 
 def post_processing(look: dict | None) -> tuple[dict, list[str]]:
     """{effect type: {param: value}} for the PPv2 effects that are on (volumes merged by priority, a

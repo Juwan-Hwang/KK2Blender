@@ -75,7 +75,7 @@ def srgb_to_linear(c):
     return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
 
 
-from .toon_lights import light_power, lights_only_characters  # noqa: E402,F401  (pure; tested without Blender)
+from .toon_lights import light_power, lights_only_characters, point_radius  # noqa: E402,F401  (pure; tested without Blender)
 
 
 def build_lights(tracks, frame_start, collection, which=("studio_light", "camera"), factor=1.0, shadows=True):
@@ -122,6 +122,16 @@ def build_lights(tracks, frame_start, collection, which=("studio_light", "camera
                 ld.use_custom_distance = True
                 ld.cutoff_distance = float(rng[0])
                 lc.curve("cutoff_distance", 0, frames, rng, group="Light", eps=1e-4)
+            if btype == "POINT":
+                # Unity's point light falls off as 1 / (1 + 25 d^2 / range^2) = R^2 / (d^2 + R^2) with
+                # R = range / 5; a Blender point light of radius R with soft falloff reads P / (4 pi^2
+                # (d^2 + R^2)) (measured in EEVEE, bpy 5.2), so with light_power's watts it draws the
+                # game's light at every distance instead of an inverse square that blows up next to it
+                radius = point_radius(rng)
+                ld.shadow_soft_size = float(radius[0])
+                if hasattr(ld, "use_soft_falloff"):
+                    ld.use_soft_falloff = True
+                lc.curve("shadow_soft_size", 0, frames, radius, group="Light", eps=1e-4)
             if btype == "SPOT":
                 spot = np.radians(np.clip(np.nan_to_num(data[:, 17], nan=30.0), 1, 179))
                 ld.spot_size = float(spot[0])

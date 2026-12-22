@@ -949,6 +949,133 @@ def test_texture_offset_follows_the_material():
     assert seen == [(0.0, 0.0, 1.0), (0.1, -0.25, 2.0), (0.1, -0.5, 2.0)], seen
 
 
+def test_pp_bloom_renders_like_the_stack():
+    """PostProcessingEffect's bloom through the compositor (soft knee, Gaussian levels, gain) comes out as
+    look.pp_bloom gives: a white block lifts a dark grey beside it, which a glare above the threshold
+    alone (the old stand-in) left as it was."""
+    reset()
+    from kk2blender import effects, look
+    W, H = 160, 64
+    sc = bpy.context.scene
+    cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
+    sc.collection.objects.link(cam)
+    sc.camera = cam
+    sc.render.engine = "BLENDER_WORKBENCH"
+    sc.render.resolution_x, sc.render.resolution_y, sc.render.resolution_percentage = W, H, 100
+    sc.view_settings.view_transform = "Standard"
+    sc.view_settings.look = "None"
+    sc.render.compositor_device = "CPU"
+    sc.render.image_settings.file_format = "OPEN_EXR"
+    sc.render.image_settings.color_depth = "32"
+    src = np.full((H, W, 3), 0.07)
+    src[:, :70] = 1.0
+    img = bpy.data.images.new("bloom_src", W, H, alpha=True, float_buffer=True)
+    img.colorspace_settings.name = "Non-Color"
+    px = np.ones((H, W, 4), dtype=np.float32)
+    px[..., :3] = src
+    img.pixels.foreach_set(px.ravel())
+    plan = look.pp_bloom_plan({"intensity": 5.78, "threshold": 1.0, "softKnee": 0.5, "diffusion": 7,
+                               "color": [1, 1, 1, 1]}, W, H)
+    tree = bpy.data.node_groups.new("bloom", "CompositorNodeTree")
+    tree.interface.new_socket("Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+    tree.nodes.new("CompositorNodeRLayers")
+    node = tree.nodes.new("CompositorNodeImage")
+    node.image = img
+    b = effects._Builder(tree, 1)
+    tree.links.new(effects.add_pp_bloom(b, node.outputs[0], plan), tree.nodes.new("NodeGroupOutput").inputs[0])
+    sc.compositing_node_group = tree
+    tmp = Path(tempfile.mkdtemp())
+    out = tmp / "bloom.exr"
+    sc.render.filepath = str(out)
+    bpy.ops.render.render(write_still=True)
+    res = bpy.data.images.load(str(out))
+    got = np.array(res.pixels[:]).reshape(H, W, res.channels)[..., :3]
+    if np.allclose(got, 0):
+        print("SKIP pixel check: the compositor's Image node reads black here (no GPU / emulated Blender)")
+        assert sum(1 for n in tree.nodes if n.type == "BLUR") == plan["levels"]
+        return
+    want = look.pp_bloom(src, plan)
+    row = H // 2
+    for x in (60, 72, 76, 90, 120):
+        assert abs(got[row, x, 0] - want[row, x, 0]) < 0.02 + 0.08 * want[row, x, 0], (x, got[row, x], want[row, x])
+    assert got[row, 72, 0] > 0.1, got[row, 72]  # the dark grey beside the white is lifted
+    assert got[row, 72, 0] > got[row, 150, 0]
+
+
+def test_point_light_falls_off_like_unity():
+    """A Studio point light is built with a radius of a fifth of its range and soft falloff, so EEVEE's
+    reading on a white diffuse follows Unity's 1 / (1 + 25 d^2 / range^2) near the light instead of an
+    inverse square (the PA-15 floor light lit a forearm 1.15 m away ~9x the game's level, magenta)."""
+    reset()
+    import math
+    from types import SimpleNamespace
+    from kk2blender import staging, toon_lights as vl
+    sc = bpy.context.scene
+    n, rng, inten = 2, 10.0, 1.0
+    rows = np.zeros((n, 20))
+    rows[:, :12] = np.array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0], dtype=float)
+    rows[:, 12:15], rows[:, 15], rows[:, 16], rows[:, 17], rows[:, 18], rows[:, 19] = 1.0, inten, rng, 30, 1.0, 0.8
+    class Tracks(SimpleNamespace):
+        def __contains__(self, k):
+            return k in self.header["lights"]
+    tracks = Tracks(header={"lights": {"light:0": {"type": "point", "owner": "studio_light", "name": "Point light"}}},
+                    full=lambda name: rows)
+    lights = staging.build_lights(tracks, 1, sc.collection, which=("studio_light",))
+    assert len(lights) == 1
+    ld = lights[0].data
+    assert abs(ld.shadow_soft_size - rng / 5) < 1e-5, ld.shadow_soft_size
+    assert getattr(ld, "use_soft_falloff", True)
+    ld.use_shadow = False
+    sc.render.engine = "BLENDER_EEVEE_NEXT" if "BLENDER_EEVEE_NEXT" in [
+        e.identifier for e in bpy.types.RenderSettings.bl_rna.properties["engine"].enum_items] else "BLENDER_EEVEE"
+    sc.render.resolution_x = sc.render.resolution_y = 16
+    sc.eevee.taa_render_samples = 4
+    sc.view_settings.view_transform = "Standard"
+    world = bpy.data.worlds.new("w")
+    world.use_nodes = True
+    world.node_tree.nodes["Background"].inputs[1].default_value = 0.0
+    sc.world = world
+    plane = bpy.data.objects.new("plane", bpy.data.meshes.new("plane"))
+    plane.data.from_pydata([(-50, -50, 0), (50, -50, 0), (50, 50, 0), (-50, 50, 0)], [], [(0, 1, 2, 3)])
+    sc.collection.objects.link(plane)
+    mat = bpy.data.materials.new("white")
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    dif, s2r = nt.nodes.new("ShaderNodeBsdfDiffuse"), nt.nodes.new("ShaderNodeShaderToRGB")
+    em, out = nt.nodes.new("ShaderNodeEmission"), nt.nodes.new("ShaderNodeOutputMaterial")
+    nt.links.new(dif.outputs[0], s2r.inputs[0])
+    nt.links.new(s2r.outputs[0], em.inputs[0])
+    nt.links.new(em.outputs[0], out.inputs[0])
+    plane.data.materials.append(mat)
+    cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
+    cam.data.type = "ORTHO"
+    cam.data.ortho_scale = 0.02
+    sc.collection.objects.link(cam)
+    sc.camera = cam
+    sc.render.image_settings.file_format = "OPEN_EXR"
+    tmp = Path(tempfile.mkdtemp())
+    got = {}
+    for d in (0.2, 1.0, 4.0):
+        sc.frame_set(1)
+        lights[0].animation_data_clear()
+        lights[0].location = (0, 0, d)
+        cam.location = (0, 0, d * 0.5)
+        sc.render.filepath = str(tmp / f"p{d}.exr")
+        bpy.ops.render.render(write_still=True)
+        img = bpy.data.images.load(sc.render.filepath)
+        got[d] = float(np.array(img.pixels[:]).reshape(16, 16, img.channels)[8, 8, 0])
+    if all(v == 0 for v in got.values()):
+        print("SKIP pixel check: EEVEE reads black here (no GPU / emulated Blender)")
+        return
+    unity = {d: 1.0 / (1.0 + 25.0 * d * d / rng ** 2) for d in got}
+    # the ratios between distances follow Unity's falloff (an inverse square would give 25x and 400x)
+    for d in (1.0, 4.0):
+        r_got, r_want = got[0.2] / got[d], unity[0.2] / unity[d]
+        assert abs(r_got / r_want - 1) < 0.1, (d, got, unity)
+    assert got[0.2] < 3 * got[1.0], got
+
+
 def test_lut_mix_identity_part():
     """With the LUT blended half way to the identity (Amplify with no blend LUT), the LUT's mix factor is
     the LUT's weight."""

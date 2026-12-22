@@ -226,6 +226,57 @@ def add_grading(b: _Builder, current, images: list, weights: np.ndarray, identit
     return _combine(b, dec, alpha)
 
 
+
+def add_pp_bloom(b: _Builder, current, plan: dict):
+    """PostProcessingEffect's bloom (look.pp_bloom is the reference): the soft-knee threshold, a sum of
+    Gaussians standing in for the stack's pyramid, times its gain and colour, added to the picture."""
+    rgb, alpha = _separate(b, current)
+    thr, knee = plan["threshold"], plan["knee"]
+    c = [b.math("MINIMUM", x, plan["clamp"], y=-150 * i) for i, x in enumerate(rgb)]
+    br = b.math("MAXIMUM", b.math("MAXIMUM", c[0], c[1], y=-450), c[2], y=-450)
+    b.x += 200
+    rq = b.math("MINIMUM", b.math("MAXIMUM", b.math("SUBTRACT", br, thr - knee, y=-450), 0.0, y=-450), 2.0 * knee, y=-450)
+    rq = b.math("MULTIPLY", b.math("MULTIPLY", rq, rq, y=-450), 0.25 / knee, y=-450)
+    b.x += 200
+    f = b.math("DIVIDE", b.math("MAXIMUM", rq, b.math("SUBTRACT", br, thr, y=-450), y=-450),
+               b.math("MAXIMUM", br, 1e-4, y=-450), y=-450)
+    b.x += 200
+    pre = _combine(b, [b.math("MULTIPLY", x, f, y=-150 * i) for i, x in enumerate(c)])
+    total = None
+    for i, sigma in enumerate(plan["sigmas"]):
+        blur = b.nodes.new("CompositorNodeBlur")
+        blur.name = blur.label = f"KK2Blender bloom level {i + 1}"
+        blur.location = (b.x, -250 * i)
+        _set_enum(blur.inputs["Type"], "Fast Gaussian", "FAST_GAUSS")
+        size = 3.0 * float(sigma)  # Blender's Gaussian blur: sigma = size / 3
+        try:
+            blur.inputs["Size"].default_value = (size, size)
+        except (TypeError, ValueError):
+            blur.inputs["Size"].default_value = size
+        b.links.new(pre, blur.inputs["Image"])
+        if total is None:
+            total = blur.outputs["Image"]
+        else:
+            add = b.nodes.new("ShaderNodeVectorMath")
+            add.operation = "ADD"
+            add.location = (b.x + 200, -250 * i)
+            b.links.new(total, add.inputs[0])
+            b.links.new(blur.outputs["Image"], add.inputs[1])
+            total = add.outputs[0]
+    b.x += 400
+    scale = b.nodes.new("ShaderNodeVectorMath")
+    scale.operation = "MULTIPLY"
+    scale.name = scale.label = "KK2Blender bloom gain"
+    scale.location = (b.x, -250)
+    b.links.new(total, scale.inputs[0])
+    scale.inputs[1].default_value = tuple(float(plan["gain"]) * plan["tint"])
+    b.x += 200
+    bl, _ = _separate(b, scale.outputs[0])
+    out = _combine(b, [b.math("ADD", x, y, y=-150 * i) for i, (x, y) in enumerate(zip(rgb, bl))], alpha)
+    b.x += 250
+    return out
+
+
 def _logc_encode(b: _Builder, x, y=0):
     cut, la, lb, lc, ld, le, lf = look._LOGC
     lin = _madd(b, x, le, lf, y=y)
@@ -376,15 +427,17 @@ def apply(effects: dict | None, extra_bloom: float = 0.0, folder=None, frame_sta
     if bloom:
         strength = max(float(bloom.get("intensity", 0.5)), 0.0) * 0.6
         threshold = float(bloom.get("threshold", 0.9))
+    # PostProcessingEffect's bloom is drawn as the stack draws it (add_pp_bloom), before its grading;
+    # Studio's bloom keeps its glare stand-in after the grading only when the stack's isn't on (one
+    # glare used to stand in for the stronger of the two).
     pb = pp.get("Bloom")
-    if pb:
-        s = min(max(float(pb.get("intensity") or 0.0), 0.0) * 0.1, 1.0)
-        if s > strength:
-            strength, threshold = s, float(pb.get("threshold") or 1.0)
-            c = pb.get("color")
-            tint = list(c)[:3] if isinstance(c, list) else None
-            pp_bloom = True
-    if strength <= 0 and extra_bloom > 0:
+    w = int(scene.render.resolution_x * scene.render.resolution_percentage / 100)
+    h = int(scene.render.resolution_y * scene.render.resolution_percentage / 100)
+    bloom_plan = look.pp_bloom_plan(pb, w, h) if pb else None
+    if bloom_plan is not None:
+        pp_bloom = True
+        strength = 0.0
+    if strength <= 0 and extra_bloom > 0 and not pp_bloom:
         strength, threshold = extra_bloom, 0.95
 
     def add_bloom(current):
@@ -400,10 +453,8 @@ def apply(effects: dict | None, extra_bloom: float = 0.0, folder=None, frame_sta
         b.x += 250
         return glare.outputs["Image"]
 
-    # One glare stands in for both blooms: where the stronger one draws (the stack's before its
-    # grading, Studio's after it).
-    if strength > 0 and pp_bloom:
-        current = add_bloom(current)
+    if bloom_plan is not None:
+        current = add_pp_bloom(b, current, bloom_plan)
 
     pv = pp.get("Vignette") if keep_vignette else None
     if pv:

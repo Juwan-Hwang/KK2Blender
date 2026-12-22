@@ -52,7 +52,7 @@ check.
 | Camera | matrix, FOV, clip, ortho | the view | per frame | keyed | full |
 | Studio light | transform, colour, intensity, enable | lighting | per frame | keyed | full |
 | Studio light | shadow on/off | shadows | per frame (shadow strength) | `use_shadow` keyed (0.1.7) | full |
-| Studio light | spot angle, range | cone, reach | per frame | `spot_size`, `cutoff_distance` keyed (0.1.7) | full |
+| Studio light | spot angle, range | cone, reach, falloff | per frame | `spot_size`, `cutoff_distance` keyed (0.1.7); a point light's radius = range / 5 with soft falloff, which draws Unity's falloff 1 / (1 + 25 d² / range²) (0.1.21) | full |
 | Character light (Light Chara) | lights characters | per frame | treated as the camera light (0.1.7) | full ("Studio match" preset) |
 | Map lights | map lighting | per frame (owner `map`) | used when the map is imported | full |
 
@@ -71,7 +71,7 @@ check.
 | Scene | ambient shadow colour / strength | toon shadow tint | `effects` `ambient_shadow_r/g/b/a` per frame (0.1.8) | KKBP materials' ambient + strength; props' shadow tint | full on KKBP materials; approx. on props |
 | Scene | global line width / colour | outline thickness, colour | `effects` `line_width`, `line_color_a` per frame (0.1.8) | KKBP line width / colour parameters and outline thickness; props' outlines | full on characters where KKBP models it; approx. on props |
 | Scene | skybox / camera background colour / background picture (Studio's or the map's) | what's behind the scene | `effects` `clear_flags`, `bg_r/g/b`, `skybox`, `bg_image`; skybox as an equirectangular picture and pictures in `background/` (0.1.8) | world seen by camera rays only, switched per frame; picture stretched over the frame | full (skybox as a panorama) |
-| Scene | PostProcessingEffect (PPv2 volumes) | post effects | scene.json `look.post_processing`: volumes as at export (0.1.8) | bloom, vignette, depth of field, colour grading (exposure, contrast, saturation, filter, LUT), ambient occlusion, motion blur, chromatic aberration | static; mirrored subset approx.; the rest warned |
+| Scene | PostProcessingEffect (PPv2 volumes) | post effects | scene.json `look.post_processing`: volumes as at export (0.1.8) | bloom (the stack's soft-knee threshold, levels and intensity; Gaussian levels stand in for its pyramid, 0.1.21), vignette, depth of field, colour grading (exposure, contrast, saturation, filter, LUT), ambient occlusion, motion blur, chromatic aberration | static; mirrored subset approx.; the rest warned |
 | Scene | sound (BGM, environment, outside audio, voices, anything an AudioSource plays) | audio | `audio:<n>` per source per frame; clips in `audio/` (0.1.8) | sound strips in the sequencer from each start/stop/restart, at real speed, looped, volume keyed | full for timing and volume; mixer group volumes warned |
 
 ## Plugins
