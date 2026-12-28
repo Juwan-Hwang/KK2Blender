@@ -219,6 +219,15 @@ def build_items(folder, frame_start, collection, hide_rig_markers=True, log=prin
             except Exception as e:
                 log(f"{item.get('name')}: light cancel / shadow tint / outline not applied: {e}")
             try:
+                # Additive shaders (Studio's glow cards): rebuilt last, replacing the toon surface.
+                from . import item_additive
+                version = (folder.scene.get("exporter") or {}).get("version")
+                item_additive.apply(parts, glb_mats, state_for, item_alpha.alpha_per_frame(data, item.get("alpha")),
+                                    item_alpha.driven_material_names(glb_mats, item_alpha.marks_item_alpha(version)),
+                                    frame_start, log, item.get("name") or name)
+            except Exception as e:
+                log(f"{item.get('name')}: additive materials not applied: {e}")
+            try:
                 _apply_item_skins(folder, item, name, parts, frame_start, exact_subframes, skin_stats)
             except Exception as e:  # an animated prop's motion is a nicety; never lose the scene over it
                 log(f"{item.get('name')}: skinned motion not applied: {e}")

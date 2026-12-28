@@ -1885,6 +1885,75 @@ def test_blended_screen_cube_hides_far_eyes_0_1_20():
         assert after < 0.02, after
 
 
+def test_additive_item_card_0_1_22():
+    """Studio's 色影 card (main_item_studio_add, export kk2b_20261218_153304 on tokai teio's face): a
+    black-and-red texture adds a glow in colour 1 and its black adds nothing, over a grey plane."""
+    reset()
+    from kk2blender import item_additive
+    sc = bpy.context.scene
+
+    def flat(name, rgb):
+        m = bpy.data.materials.new(name)
+        m.use_nodes = True
+        nt = m.node_tree
+        nt.nodes.clear()
+        e = nt.nodes.new("ShaderNodeEmission")
+        e.inputs["Color"].default_value = (*rgb, 1.0)
+        o = nt.nodes.new("ShaderNodeOutputMaterial")
+        nt.links.new(e.outputs[0], o.inputs[0])
+        return m
+
+    bpy.ops.mesh.primitive_plane_add(size=4.0, location=(0.0, 0.0, -1.0))
+    bpy.context.object.data.materials.append(flat("grey", (0.2, 0.2, 0.2)))
+    results = {}
+    for texel in ((0, 0, 0, 255), (255, 0, 0, 255)):
+        img = bpy.data.images.new(f"card{texel[0]}", 2, 2, alpha=True)
+        img.pixels[:] = [c / 255 for c in texel] * 4
+        card = bpy.data.materials.new(f"m_koi_stu_marukage00_00 {texel[0]}")
+        card.use_nodes = True
+        tex = card.node_tree.nodes.new("ShaderNodeTexImage")
+        tex.image = img
+        bsdf = card.node_tree.nodes.get("Principled BSDF")
+        card.node_tree.links.new(tex.outputs[0], bsdf.inputs["Base Color"])
+        colors = np.array([[[1.0, 0.0, 0.857], [0.96] * 3, [0.96] * 3]] * 2)
+        assert item_additive.build(card, "studio_add", colors, np.array([1.0, 0.5]), np.array([1.0, 2.0]))
+        assert card[item_additive.TAG] == "studio_add" and card.surface_render_method == "BLENDED"
+        assert any(n.type == "ADD_SHADER" for n in card.node_tree.nodes)
+        assert not any(n.type == "BSDF_PRINCIPLED" for n in card.node_tree.nodes)
+        bpy.ops.mesh.primitive_plane_add(size=1.0, location=(0.0, 0.0, 0.0))
+        plane = bpy.context.object
+        plane.data.materials.append(card)
+        cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
+        cam.location = (0.0, 0.0, 2.0)
+        sc.collection.objects.link(cam)
+        sc.camera = cam
+        sc.render.resolution_x = sc.render.resolution_y = 16
+        sc.render.image_settings.file_format = "PNG"
+        sc.view_settings.view_transform = "Standard"
+        sc.world = bpy.data.worlds.new("w")
+        sc.world.color = (0.0, 0.0, 0.0)
+        sc.frame_set(1)
+        try:
+            sc.render.engine = "BLENDER_EEVEE"
+            sc.eevee.taa_render_samples = 4
+            out = Path(tempfile.mkdtemp()) / "a.png"
+            sc.render.filepath = str(out)
+            bpy.ops.render.render(write_still=True)
+            im = bpy.data.images.load(str(out), check_existing=False)
+            px = np.array(im.pixels[:]).reshape(16, 16, im.channels)[8, 8, :3]
+            results[texel[0]] = px
+        except Exception as e:
+            print("SKIP render check: EEVEE can't render here:", e)
+        bpy.data.objects.remove(plane)
+        bpy.data.objects.remove(cam)
+    if results:
+        grey = results[0]
+        print("additive card over grey: black texel", results[0], "red texel", results[255])
+        assert np.all(np.abs(grey - grey[0]) < 0.02) and 0.35 < grey[0] < 0.6, grey   # black adds nothing
+        glow = results[255]
+        assert glow[0] > 0.9 and glow[2] > 0.85 and glow[1] < grey[1] + 0.02, glow   # magenta added
+
+
 _WANT = [w for w in os.environ.get("KK2B_TESTS", "").split(",")] or [""]
 TESTS = [v for k, v in sorted(globals().items())
          if k.startswith("test_") and any(w in k for w in _WANT)]  # KK2B_TESTS: run a subset (comma-separated)

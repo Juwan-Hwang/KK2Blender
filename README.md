@@ -194,6 +194,16 @@ centre lit what stood near the light many times brighter than the game (a floor 
 magenta forearm and glove). Re-import, or run `build.refresh_lights(...)` and the effects again on an
 older blend.
 
+**Additive props** (add-on 0.1.22, `item_additive.py`, `staging.py`): Studio items whose shader adds
+light, such as the 色影 ("colour shadow") glow cards (`Shader Forge/main_item_studio_add`), are drawn as
+the game draws them: Blend One One, no depth write, back faces culled, unlit, with the shader's own sum
+(read from the game's d3d11 program): saturate(r - max(g, b)^8) x colour 1, saturate(g - b^8) x colour 2
+and b x colour 3, their maximum times the item's Alpha, taken in gamma space and added over what is
+behind. Before, the glb's BLEND material drew such a card as an opaque black square with a red blob (two
+cards over a character's eyes hid her face). Other shaders that add (Unity's `Particles/Additive` on map
+parts) add tex.rgb x tex.a x colour 1 (inferred). Re-import, or run `build.refresh_lights(...)` on an
+older blend.
+
 **30 s trial render on the render board** (`tools/board/kk2b-try30.sh`, installed on the board as
 `/var/lib/kk2b-render/bin/kk2b-try30`): `kk2b-try30 [export folder | export name | newest] [--dry-run]
 [--res N] [--export-text] [--reimport]` imports the export with the installed add-on when it has no

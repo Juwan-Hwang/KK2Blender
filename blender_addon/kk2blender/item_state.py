@@ -260,6 +260,10 @@ def override_state(base: dict | None, values: dict, n: int) -> dict:
               "light_cancel": np.zeros(n), "line_color": np.zeros((n, 4)), "line_width": np.ones(n)}
     if "_Color" in values:
         st["colors"][:, 0, :] = values["_Color"]
+    if "_Color2" in values:
+        st["colors"][:, 1, :] = values["_Color2"]
+    if "_Color3" in values:
+        st["colors"][:, 2, :] = values["_Color3"]
     if "_ShadowColor" in values:
         st["colors"][:, 6, :] = values["_ShadowColor"]
     if "_EmissionColor" in values:

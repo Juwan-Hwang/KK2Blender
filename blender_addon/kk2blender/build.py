@@ -261,6 +261,11 @@ def refresh_lights(folder, log=print, light_factor: float = 1.0) -> int:
     toon_lights.key_scene(scene, folder.scene_tracks, scene.frame_start, log, ambient=effects_info.get("ambient"))
     toon_lights.refresh_materials(log)
     toon.refresh(log)
+    try:
+        from . import item_additive
+        item_additive.refresh(folder, log)
+    except Exception as e:  # never lose the refresh over the props' glow cards
+        log(f"additive props not refreshed: {e}")
     lighting.apply("studio", scene.camera, lights, ambient=effects_info.get("ambient"))
     world = scene.world
     ch = look.channels(folder.scene_tracks)
