@@ -2046,6 +2046,41 @@ def test_lighting_presets_key_and_restore_0_1_23():
     assert not any(p.startswith('["' + lighting.STASH) for p in groups), groups
 
 
+
+def test_render_only_these_frames_0_1_24():
+    """0.1.24: the sidebar's "render only these frames" renders just the listed frames/times (counted from
+    the scene's first frame) as images, the way Render Animation names them, and leaves the range alone."""
+    reset()
+    from kk2blender import ui
+    sc = bpy.context.scene
+    sc.frame_start, sc.frame_end, sc.frame_current = 11, 30, 15
+    sc.render.fps, sc.render.fps_base = 10, 1.0
+    sc.render.engine = "BLENDER_WORKBENCH"
+    sc.render.resolution_x, sc.render.resolution_y, sc.render.resolution_percentage = 32, 18, 100
+    if hasattr(sc.render.image_settings, "media_type"):
+        sc.render.image_settings.media_type = "IMAGE"
+    sc.render.image_settings.file_format = "PNG"
+    if sc.camera is None:
+        cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
+        sc.collection.objects.link(cam)
+        sc.camera = cam
+    tmp = Path(tempfile.mkdtemp())
+    sc.render.filepath = str(tmp) + "/f_"
+    # frame 1 = scene frame 11; 0.3 s at 10 fps = frame 4 (joins 3-4); 1s-1.2s = frames 11-12; "19-" = to the end
+    assert ui.render_frame_ranges(sc, "3-4, 0.3s, 8, 1s-1.2s, 19-") == [(13, 14), (18, 18), (21, 22), (29, 30)]
+    sc.kk2b_render_frames = "3-4, 0.3s, 8"
+    assert bpy.ops.kk2b.render_frames() == {"FINISHED"}
+    assert sorted(p.name for p in tmp.iterdir()) == ["f_0013.png", "f_0014.png", "f_0018.png"]
+    assert (sc.frame_start, sc.frame_end, sc.frame_current) == (11, 30, 15)
+    sc.kk2b_render_frames = "50"  # past the end
+    try:
+        bpy.ops.kk2b.render_frames()
+        raise AssertionError("expected an error")
+    except RuntimeError:
+        pass
+    assert len(list(tmp.iterdir())) == 3
+
+
 _WANT = [w for w in os.environ.get("KK2B_TESTS", "").split(",")] or [""]
 TESTS = [v for k, v in sorted(globals().items())
          if k.startswith("test_") and any(w in k for w in _WANT)]  # KK2B_TESTS: run a subset (comma-separated)

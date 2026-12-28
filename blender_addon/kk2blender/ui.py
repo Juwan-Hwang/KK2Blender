@@ -6,7 +6,7 @@ import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 
-from . import build, kkbp_link, lighting, render_settings
+from . import build, framespec, kkbp_link, lighting, render_settings
 
 LIGHTING_ITEMS = [(p.id, p.label, p.description) for p in lighting.PRESETS.values()]
 RENDER_ITEMS = [(p.id, p.label, "") for p in render_settings.PRESETS.values()]
@@ -126,6 +126,45 @@ class KK2B_OT_apply_render(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def render_frame_ranges(scene, spec: str):
+    """The scene frames a "render only these frames" list names: frames/times counted from the scene's
+    first frame (frame 1 / 0 s = scene.frame_start), as framespec reads them; "A-" runs to frame_end."""
+    fps = scene.render.fps / (scene.render.fps_base or 1.0)
+    off = scene.frame_start - 1
+    total = scene.frame_end - off
+    return [(a + off, b + off) for a, b in framespec.parse(spec, fps, total)]
+
+
+class KK2B_OT_render_frames(bpy.types.Operator):
+    """Render only the frames listed (e.g. "40-50, 80s-84s") as images to the Output path, the way Render
+    Animation writes them; the rest of the animation is left alone. Blender waits until it is done"""
+
+    bl_idname = "kk2b.render_frames"
+    bl_label = "Render These Frames"
+
+    def execute(self, context):
+        sc = context.scene
+        try:
+            ranges = render_frame_ranges(sc, sc.kk2b_render_frames)
+        except framespec.FrameSpecError as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        if sc.render.image_settings.file_format in {"FFMPEG", "AVI_JPEG", "AVI_RAW"}:
+            self.report({"ERROR"}, "Set the Output format to an image (PNG/EXR): a video can't take single frames")
+            return {"CANCELLED"}
+        keep = sc.frame_start, sc.frame_end, sc.frame_current
+        try:
+            for a, b in ranges:
+                sc.frame_start, sc.frame_end = a, b
+                bpy.ops.render.render(animation=True)
+        finally:
+            sc.frame_start, sc.frame_end = keep[0], keep[1]
+            sc.frame_set(keep[2])
+        n = framespec.count(ranges)
+        self.report({"INFO"}, f"Rendered {n} frame{'s' if n != 1 else ''} ({framespec.text(ranges)}) to {sc.render.filepath}")
+        return {"FINISHED"}
+
+
 class KK2B_PT_panel(bpy.types.Panel):
     bl_label = "KK2Blender"
     bl_space_type = "VIEW_3D"
@@ -151,6 +190,10 @@ class KK2B_PT_panel(bpy.types.Panel):
         grid = col.grid_flow(columns=2, align=True)
         for p in render_settings.PRESETS.values():
             grid.operator(KK2B_OT_apply_render.bl_idname, text=p.label).preset = p.id
+        col.label(text="Render only these frames")
+        row = col.row(align=True)
+        row.prop(context.scene, "kk2b_render_frames", text="")
+        row.operator(KK2B_OT_render_frames.bl_idname, text="Render", icon="RENDER_ANIMATION")
         report = context.scene.get("kk2b_report")
         if report:
             box = col.box()
@@ -435,7 +478,7 @@ def menu_import(self, context):
     self.layout.operator(KK2B_OT_import_all.bl_idname, text="KK2Blender scene (scene.json)")
 
 
-CLASSES = (KK2B_OT_import_all, KK2B_OT_apply_lighting, KK2B_OT_apply_render, KK2B_OT_cloth_mode, KK2B_OT_bake_cloth,
+CLASSES = (KK2B_OT_import_all, KK2B_OT_apply_lighting, KK2B_OT_apply_render, KK2B_OT_render_frames, KK2B_OT_cloth_mode, KK2B_OT_bake_cloth,
            KK2B_OT_bone_physics_bake, KK2B_OT_bone_physics_mode, KK2B_OT_particles, KK2B_OT_subdivision,
            KK2B_OT_motion_blur, KK2B_OT_volumetric_fog, KK2B_PT_panel, KK2B_PT_enhancements, KK2B_PT_physics)
 
@@ -443,10 +486,16 @@ CLASSES = (KK2B_OT_import_all, KK2B_OT_apply_lighting, KK2B_OT_apply_render, KK2
 def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
+    bpy.types.Scene.kk2b_render_frames = StringProperty(
+        name="Frames", default="",
+        description='Frames or times to render, e.g. "40-50, 120" or "80s-84s, 1:30-1:32" (frame 1 / 0 s = the '
+                    'first frame of the scene; "A-" = to the end)')
     bpy.types.TOPBAR_MT_file_import.append(menu_import)
 
 
 def unregister():
     bpy.types.TOPBAR_MT_file_import.remove(menu_import)
+    if hasattr(bpy.types.Scene, "kk2b_render_frames"):
+        del bpy.types.Scene.kk2b_render_frames
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

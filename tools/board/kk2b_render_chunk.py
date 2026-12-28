@@ -2,7 +2,7 @@
 
 usage: venv52/bin/python kk2b_render_chunk.py -- <export_dir> <out_dir> phase import|unity|blender [res 1080] [frames all|A-B] [audio 0|1]
        [audio_wav <wav>] [refresh_look 0|1] [vignette 0|1] [exposure <stops>] [lighting <preset>] [text_font 0|1]
-       [max_frame N]
+       [max_frame N] [grading_off 0|1] [frames_dir <dir>] [video <mp4>] [encode 0|1] [samples N] [engine eevee|cycles]
 audio_wav: the chunk's own slice of the whole timeline's sound (tools/audio_mix.py) instead of the
 chunk scene's strips (which can't know sounds that started before the chunk). refresh_look: bring a
 blend imported by an older add-on to the installed add-on's real lights (build.refresh_lights, 0.1.19)
@@ -10,7 +10,13 @@ and rebuild the compositor; vignette: keep the scene vignette in that rebuild; e
 that rebuild (default: the add-on's); lighting: switch the blend's lighting preset (soft|studio|...) and
 rebuild the look; text_font 1: rewrite the Text Plugin subtitles with a Blender font (fonts in
 /var/lib/kk2b-render/fonts) instead of the export's pictures; max_frame: no frame past it is ever
-rendered (the 30 s trial passes 900).
+rendered (the 30 s trial passes 900). grading_off 1: render without the compositor (no grading, bloom or
+vignette; the user's usual choice). frames: all, A-B, or several ranges "40-50,60-62" (one process
+renders them all). frames_dir / video: where the PNGs and the MP4 go (default <out_dir>/<mode>/frames and
+.../video.mp4); encode 0: no video (PNGs only); the video is made only for one contiguous range.
+patch_video <mp4>: also encode all the PNGs, one after another, as a lossless silent MP4 through the same
+encode (kk2b-rerender splices its frames into an existing chunk). samples / engine: override the blend's render samples / engine
+(default: keep what the import set, as the chunk queue does).
 import: build scene from export, save <out_dir>/scene.blend, exit (frees import transients).
 unity/blender: load scene.blend, render frames to <out_dir>/<mode>/frames, encode video.mp4.
 User parameters unchanged: full length, 1080p, subdivision 1, blender mode all extras on.
@@ -32,6 +38,13 @@ exposure = opt.get("exposure")
 lighting_preset = opt.get("lighting")
 text_font = opt.get("text_font", "0") == "1"
 max_frame = int(opt["max_frame"]) if "max_frame" in opt else None
+grading_off = opt.get("grading_off", "0") == "1"
+frames_dir = opt.get("frames_dir")
+video_path = opt.get("video")
+do_encode = opt.get("encode", "1") == "1"
+patch_video = opt.get("patch_video")
+samples = int(opt["samples"]) if "samples" in opt else None
+engine = opt.get("engine")
 if lighting_preset or exposure is not None:
     refresh_look = True
 os.environ.setdefault("KK2BLENDER_FONTS", "/var/lib/kk2b-render/fonts")
@@ -50,8 +63,12 @@ for m in ("bl_ext.user_default.kkbp", "bl_ext.user_default.kk2blender"):
 from bl_ext.user_default.kk2blender import build, physics
 
 
-def encode(src, o2):
-    pngs = sorted((o2 / "frames").glob("*.png"))
+def encode(src, o2, patch=None):
+    """The PNGs as an MP4 through a fresh sequencer scene, with the sound. patch: a lossless, silent MP4
+    of the PNGs one after another (gaps between ranges closed up) that kk2b-rerender splices into a chunk
+    made by this same encode, so the patched frames get exactly the colour handling of the frames around
+    them (the fresh scene's view transform is applied again to the PNGs; inferred to darken highlights)."""
+    pngs = sorted(Path(frames_dir or (o2 / "frames")).glob("*.png"))
     if not pngs:
         return
     enc = bpy.data.scenes.new("kk2b_encode")
@@ -63,7 +80,9 @@ def encode(src, o2):
     st = strips.new_image("frames", str(pngs[0]), 1, src.frame_start)
     for f in pngs[1:]:
         st.elements.append(f.name)
-    if audio and audio_wav and Path(audio_wav).exists():
+    if patch:
+        pass
+    elif audio and audio_wav and Path(audio_wav).exists():
         strips.new_sound("scene audio", str(audio_wav), 2, src.frame_start)
         print("AUDIO_WAV", audio_wav, flush=True)
     elif audio and src.sequence_editor:
@@ -76,12 +95,28 @@ def encode(src, o2):
         r.image_settings.media_type = "VIDEO"
     r.image_settings.file_format = "FFMPEG"
     f = r.ffmpeg
-    f.format, f.codec, f.constant_rate_factor = "MPEG4", "H264", "HIGH"
+    f.format, f.codec, f.constant_rate_factor = "MPEG4", "H264", "LOSSLESS" if patch else "HIGH"
     f.audio_codec, f.audio_bitrate = "AAC", 192
     r.use_sequencer = True
-    r.filepath = str(o2 / "video.mp4")
+    r.use_compositing = False
+    r.filepath = str(patch or video_path or (o2 / "video.mp4"))
     with bpy.context.temp_override(scene=enc):
         bpy.ops.render.render(animation=True, scene=enc.name)
+
+
+def frame_ranges(sc):
+    """[(first, last), ...] to render: frames=all is the scene's own range."""
+    if frames == "all":
+        rs = [(sc.frame_start, sc.frame_end)]
+    else:
+        rs = []
+        for part in frames.split(","):
+            a, _, b = part.strip().partition("-")
+            rs.append((int(a), int(b or a)))
+    for a, b in rs:
+        assert 1 <= a <= b, f"bad frame range {a}-{b}"
+        assert max_frame is None or b <= max_frame, "frames past max_frame"
+    return rs
 
 
 def setup_render(sc):
@@ -89,11 +124,18 @@ def setup_render(sc):
     w = round(res * 16 / 9 / 2) * 2
     r.resolution_x, r.resolution_y, r.resolution_percentage = w, res, 100
     if frames != "all":
-        a, b = frames.split("-")
-        sc.frame_start, sc.frame_end = int(a), int(b)
+        rs = frame_ranges(sc)
+        sc.frame_start, sc.frame_end = rs[0][0], rs[-1][1]
     if max_frame is not None:
         sc.frame_end = min(sc.frame_end, max_frame)
         assert sc.frame_start <= sc.frame_end <= max_frame, "frames past max_frame"
+    if engine:
+        r.engine = {"eevee": "BLENDER_EEVEE", "cycles": "CYCLES"}.get(engine.lower(), engine)
+    if samples is not None:
+        if r.engine == "CYCLES":
+            sc.cycles.samples = samples
+        else:
+            sc.eevee.taa_render_samples = samples
     r.image_settings.file_format = "PNG"
     r.use_sequencer = False
     return w
@@ -151,8 +193,14 @@ try:
             print("EFFECTS_REBUILT", tree.name if tree else None, "vignette", keep_vignette, kw, flush=True)
         if text_font:
             print("TEXTS_REBUILT", len(texts.rebuild(folder, sc.frame_start, print, pictures=False)), flush=True)
+        if grading_off:
+            sc.render.use_compositing = False
+            print("GRADING_OFF use_compositing", sc.render.use_compositing, flush=True)
+        ranges = frame_ranges(sc)
         w = setup_render(sc)
         r = sc.render
+        print("ENGINE", r.engine, "SAMPLES", sc.cycles.samples if r.engine == "CYCLES" else sc.eevee.taa_render_samples,
+              "RANGES", ranges, flush=True)
         if mode == "blender":
             say("switching to blender physics")
             arms = [o for o in bpy.data.objects if o.type == "ARMATURE" and "kk2b_character" in o.keys()]
@@ -239,15 +287,26 @@ try:
             except Exception as e:
                 print("extras fail", e, flush=True)
         o2 = out / mode
-        (o2 / "frames").mkdir(parents=True, exist_ok=True)
-        r.filepath = str(o2 / "frames") + "/"
+        fdir = Path(frames_dir) if frames_dir else o2 / "frames"
+        fdir.mkdir(parents=True, exist_ok=True)
+        r.filepath = str(fdir) + "/"
         r.use_overwrite = False
-        n = sc.frame_end - sc.frame_start + 1
-        say(f"rendering {mode} {n} frames {w}x{res} eevee")
+        n = sum(b - a + 1 for a, b in ranges)
+        say(f"rendering {mode} {n} frames {w}x{res} {r.engine}")
         t = time.time()
-        bpy.ops.render.render(animation=True)
+        for a, b in ranges:
+            sc.frame_start, sc.frame_end = a, b
+            bpy.ops.render.render(animation=True)
         print("RENDER_SECONDS", mode, round(time.time() - t, 1), flush=True)
-        encode(sc, o2)
+        if do_encode:
+            if len(ranges) != 1:
+                raise RuntimeError("a video needs one contiguous frame range")
+            sc.frame_start, sc.frame_end = ranges[0]
+            encode(sc, o2)
+        if patch_video:
+            sc.frame_start = ranges[0][0]
+            encode(sc, o2, patch=patch_video)
+            print("PATCH_VIDEO", patch_video, flush=True)
         say(f"done {mode}")
 except Exception:
     traceback.print_exc()

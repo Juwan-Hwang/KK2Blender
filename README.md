@@ -222,6 +222,27 @@ renders frames 1-900 only (fewer for a shorter clip; the range can't be changed)
 `/opt/m/kk2b/renders/<export>_try30s.mp4`. The board's LLM service is stopped while it runs and always
 started again. `tools/board/kk2b_render_chunk.py` is the board's render pipeline it calls.
 
+**Re-render some frames, or resume from a frame** (`tools/board/kk2b_rerender.py`, WSL command
+`kk2b-rerender`; board side `tools/board/kk2b-rerender-board.sh` = `/var/lib/kk2b-render/bin/kk2b-rerender`;
+install both with `tools/board/install-rerender.sh` in WSL): `kk2b-rerender <export | newest> --time 80-84`
+(seconds), `--frames 2401-2520,3000` or `--from 80s [--to 120s]`, plus `--reimport`, `--res`, `--lighting`,
+`--grading on|off`, `--samples`, `--engine`, `--dry-run`. It works on the chunk queue's output
+(`E:\KK2Blender\renders\unity_chunks_gradingoff\<export>\sNNN.mp4`, one 900-frame export segment each):
+a chunk whose every frame is asked for (and every chunk after `--from`'s first) is rendered whole exactly as
+the queue does it; a chunk with only some frames asked for gets just those frames rendered, passed losslessly through the same
+Blender encode as the chunk (so their colours match), and spliced in (decoded, frames replaced at the same
+positions, encoded again with the chunk's own x264 settings read from the file, its audio stream copied
+unchanged, frame count checked). `--join` only joins the chunks. Other chunks stay byte-identical; replaced
+ones are kept in `backup/`. When all chunks exist they are joined into `<export>_full.mp4` (video stream
+copied, the whole timeline's sound mixed again). Times are the frame shown then: 80s = frame 2401 at 30 fps,
+80s-84s = frames 2401-2520. The board renders detached from ssh; the LLM service is stopped meanwhile and
+started again. Needs an ffmpeg on WSL (`/root/kk2b_tools/ffmpeg`, fetched by the installer). Known: the chunk encode
+(`kk2b_render_chunk.py` `encode()`) runs the finished PNGs through a fresh scene whose view transform is AgX
+(the `bpy.data.scenes.new` default), so chunk videos are tone-mapped twice and duller than the PNGs (highlights
+compressed); left as is for now so new chunks match the rendered ones.
+The add-on's sidebar has the same frame list for a single blend: **Render only these frames** (0.1.24)
+renders just "40-50, 80s-84s" (counted from the scene's first frame) to the Output path as images.
+
 ## Known gaps
 
 - Nothing here has run inside the game yet; the first in-game test is [docs/testing-plan.md](docs/testing-plan.md).
