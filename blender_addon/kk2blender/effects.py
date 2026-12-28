@@ -476,13 +476,16 @@ def apply(effects: dict | None, extra_bloom: float = 0.0, folder=None, frame_sta
         current = mix.outputs[2]
         b.x += 450
 
+    grade_on = grading_wanted(scene)
     if cg and look.pp_grading_mode(cg) != "EXTERNAL":
+        before = current
         current = add_pp_grading(b, current, cg)
         if pp_lut is not None and look.pp_grading_mode(cg) == "LDR":
             n = len(look.get(ch, "ace_lut")) if ch is not None else scene.frame_end - scene.frame_start + 1
             w = np.zeros((n, len(images)))
             w[:, pp_lut[0]] = pp_lut[1]
             current = add_grading(b, current, images, w, np.full(n, 1.0 - pp_lut[1]))
+        current = _grading_switch(b, before, current, grade_on)
 
     if strength > 0 and not pp_bloom:
         current = add_bloom(current)
@@ -491,7 +494,9 @@ def apply(effects: dict | None, extra_bloom: float = 0.0, folder=None, frame_sta
         # Amplify multiplies by its exposure only in its HDR passes (an HDR camera).
         ace = (look_info or {}).get("ace_component") or {}
         exposure = look.get(ch, "ace_exposure", 1.0) if ch is not None and ace.get("hdr", True) else None
+        before = current
         current = add_grading(b, current, images, weights, identity, exposure=exposure)
+        current = _grading_switch(b, before, current, grade_on)
 
     if beams is not None:
         # SunShafts: radial blur of the bright parts from the sun's screen point (look.sun_beams).
@@ -534,6 +539,56 @@ def apply(effects: dict | None, extra_bloom: float = 0.0, folder=None, frame_sta
     links.new(current, out.inputs[0])
     scene.compositing_node_group = tree
     return tree
+
+
+GRADING_SWITCH = "KK2Blender grading"   # name prefix of the switches that take the grading in or out
+
+
+def grading_wanted(scene) -> bool:
+    """Whether the lighting preset in use keeps the export's colour grading (lighting.Preset.grading)."""
+    from . import lighting
+    preset = lighting.PRESETS.get(scene.get("kk2b_lighting", "studio"))
+    return True if preset is None else bool(preset.grading)
+
+
+def _grading_switch(b: _Builder, ungraded, graded, on: bool):
+    """A Switch between the image before and after a grading step: exact, so with the grading on the
+    image is what it was without the switch. set_grading flips it with the lighting preset."""
+    try:
+        sw = b.node("CompositorNodeSwitch")
+    except RuntimeError:
+        return graded
+    sw.name = sw.label = f"{GRADING_SWITCH} {len([n for n in b.nodes if n.name.startswith(GRADING_SWITCH)])}"
+    links = b.links
+    off_in = sw.inputs.get("Off") or sw.inputs[1]
+    on_in = sw.inputs.get("On") or sw.inputs[2]
+    links.new(ungraded, off_in)
+    links.new(graded, on_in)
+    _set_switch(sw, on)
+    b.x += 250
+    return sw.outputs[0]
+
+
+def _set_switch(sw, on: bool):
+    sock = sw.inputs.get("Switch")
+    if sock is not None and not sock.is_linked:
+        sock.default_value = bool(on)
+    elif hasattr(sw, "check"):
+        sw.check = bool(on)
+
+
+def set_grading(scene, on: bool) -> int:
+    """Takes the export's colour grading in or out of the scene's effects (the lighting presets that
+    aren't the game's leave it out). Returns the switches set."""
+    tree = getattr(scene, "compositing_node_group", None)
+    if tree is None or tree.name != GROUP_NAME:
+        return 0
+    n = 0
+    for node in tree.nodes:
+        if node.name.startswith(GRADING_SWITCH):
+            _set_switch(node, on)
+            n += 1
+    return n
 
 
 def _exposure(b: _Builder, current, stops: float):

@@ -728,6 +728,8 @@ def key_scene(scene, tracks, frame_start: int, log=print, shadows: bool = True, 
         return 0
     for key in [k for k in scene.keys() if k.startswith(OLD_PROPS)]:
         del scene[key]
+    from . import lighting
+    lighting.drop_stash(scene)   # the game's keys are made afresh below; a preset's stash is stale
     info = tracks.header.get("lights", {})
     n = None
     mains = []

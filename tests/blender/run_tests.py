@@ -1954,6 +1954,98 @@ def test_additive_item_card_0_1_22():
         assert glow[0] > 0.9 and glow[2] > 0.85 and glow[1] < grey[1] + 0.02, glow   # magenta added
 
 
+def test_lighting_presets_key_and_restore_0_1_23():
+    """0.1.23: a preset points the toon groups' main and props' directions at its key sun per frame (the
+    rig turns with a keyed camera), stashes the game's keys, mutes the world's ambient curves and switches
+    the export's grading out; "Studio lights" puts the game's keys, the world and the grading back."""
+    reset()
+    from kk2blender import effects, k2t, toon, toon_lights as tl
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "luts").mkdir()
+    _save_lut(tmp / "luts" / "lut_000.png", invert=True)
+    layout, data = _effects_rows(3, ace_lut=0, ace_blend=0.0)
+    write_k2t(tmp / "scene.k2t", 3, [("effects", "effects", 0, data, False)], {"effects_layout": layout})
+    folder = SimpleNamespace(path=tmp, scene={"look": {"luts": [{"file": "luts/lut_000.png"}]}},
+                             scene_tracks=k2t.read(tmp / "scene.k2t"))
+    sc = bpy.context.scene
+    sc.frame_start, sc.frame_end = 1, 3
+    cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
+    sc.collection.objects.link(cam)
+    sc.camera = cam
+    cam.rotation_mode = "XYZ"
+    for f, yaw in ((1, 0.0), (3, 90.0)):
+        cam.rotation_euler = (math.radians(80), 0.0, math.radians(yaw))
+        cam.keyframe_insert("rotation_euler", frame=f)
+    frames = np.array([1.0, 2.0, 3.0])
+    game = np.array([[0.0, -1.0, 0.2], [0.1, -1.0, 0.2], [0.2, -1.0, 0.2]])
+    curves = anim.Curves(sc, "KK2Blender Studio lights")
+    for prop in (tl.MAIN_DIR, toon.PROP_DIR):
+        sc[prop] = list(game[0])
+        for c in range(3):
+            curves.curve(f'["{prop}"]', c, frames, game[:, c], group="Studio lights")
+    sc[tl.MAIN_ON] = sc[toon.PROP_ON] = 1.0
+    amb = np.array([[0.1, 0.1, 0.12], [0.2, 0.2, 0.24], [0.3, 0.3, 0.36]])
+    sc[tl.WORLD_AMBIENT] = list(amb[0])
+    for c in range(3):
+        curves.curve(f'["{tl.WORLD_AMBIENT}"]', c, frames, amb[:, c], group="Studio lights")
+    world = bpy.data.worlds.new("w")
+    sc.world = world
+    world.use_nodes = True
+    bg = world.node_tree.nodes["Background"]
+    wc = anim.Curves(world.node_tree, "World (KK2Blender)")
+    path = f'nodes["{bg.name}"].inputs[0].default_value'
+    for c in range(3):
+        wc.curve(path, c, frames, amb[:, c], group="Ambient")
+    lighting.apply("studio", cam, ambient=[0.3, 0.3, 0.35])
+    tree = effects.apply({}, folder=folder)
+    switches = [n for n in tree.nodes if n.name.startswith(effects.GRADING_SWITCH)]
+    assert switches, [n.name for n in tree.nodes]
+
+    def switch_on(n):
+        sock = n.inputs.get("Switch")
+        return bool(sock.default_value) if sock is not None and not sock.is_linked else bool(n.check)
+
+    assert all(switch_on(n) for n in switches)
+
+    lighting.apply("cinematic", cam)
+    assert not any(switch_on(n) for n in switches)
+    assert lighting.has_stash(sc)
+    assert all(fc.mute for fc in wc.fcurves if fc.data_path == path)
+    key = bpy.data.objects["KK2Blender Key"]
+    for f in (1, 2, 3):
+        sc.frame_set(f)
+        bpy.context.view_layer.update()
+        toward = np.array(key.matrix_world.to_3x3().normalized().col[2])
+        for prop in (tl.MAIN_DIR, toon.PROP_DIR):
+            got = np.array(sc[prop])
+            assert np.allclose(got / np.linalg.norm(got), toward, atol=0.03), (f, prop, got, toward)
+    sc.frame_set(1)
+    d1 = np.array(sc[tl.MAIN_DIR])
+    sc.frame_set(3)
+    assert not np.allclose(d1, np.array(sc[tl.MAIN_DIR]), atol=0.1)   # follows the turning camera
+    cine = lighting.PRESETS["cinematic"]
+    assert np.allclose(sc[tl.WORLD_AMBIENT], np.array(cine.world) * cine.world_strength, atol=1e-4)
+    assert np.allclose(bg.inputs[0].default_value[:3], lighting.PRESETS["cinematic"].world, atol=1e-4)
+    # an import with a preset: the effects are built after it, grading out from the start
+    tree = effects.apply({}, folder=folder)
+    switches = [n for n in tree.nodes if n.name.startswith(effects.GRADING_SWITCH)]
+    assert switches and not any(switch_on(n) for n in switches)
+    lighting.apply("daylight", cam)   # preset to preset keeps the first stash
+    lighting.apply("studio", cam)     # the panel's switch: no ambient given
+    assert not lighting.has_stash(sc) and lighting.WORLD_STASH not in sc
+    assert all(switch_on(n) for n in switches)
+    assert not any(fc.mute for fc in wc.fcurves if fc.data_path == path)
+    assert bpy.data.objects.get(lighting.RIG_NAME) is None
+    for i, f in enumerate((1, 2, 3)):
+        sc.frame_set(f)
+        assert np.allclose(sc[tl.MAIN_DIR], game[i], atol=1e-5), (f, list(sc[tl.MAIN_DIR]))
+        assert np.allclose(sc[toon.PROP_DIR], game[i], atol=1e-5)
+        assert np.allclose(sc[tl.WORLD_AMBIENT], amb[i], atol=1e-5)
+        assert np.allclose(bg.inputs[0].default_value[:3], amb[i], atol=1e-5)
+    groups = {fc.data_path for fc in curves.fcurves}
+    assert not any(p.startswith('["' + lighting.STASH) for p in groups), groups
+
+
 _WANT = [w for w in os.environ.get("KK2B_TESTS", "").split(",")] or [""]
 TESTS = [v for k, v in sorted(globals().items())
          if k.startswith("test_") and any(w in k for w in _WANT)]  # KK2B_TESTS: run a subset (comma-separated)

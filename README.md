@@ -204,6 +204,16 @@ cards over a character's eyes hid her face). Other shaders that add (Unity's `Pa
 parts) add tex.rgb x tex.a x colour 1 (inferred). Re-import, or run `build.refresh_lights(...)` on an
 older blend.
 
+**Lighting presets fixed** (add-on 0.1.23, `lighting.py`, `effects.py`): since 0.1.19 the toon groups
+measured the light toward the game's main light (`kk2b_main_dir` / `kk2b_prop_dir`) even when a preset
+hid it, so Soft anime, Cinematic and Daylight drew no key/rim shape and their suns (in pre-0.1.19 units)
+blew skin out. Now a preset keys those directions per frame to its key sun (the rig turns with the
+camera), its suns are in the toon units (a Unity intensity I is a sun of 0.6 pi I), the export's colour
+grading is switched out through "KK2Blender grading" Switch nodes (bloom and fog stay), and the world's
+ambient curves are muted. The game's keys, world and grading are stashed and come back exactly when
+"Studio lights" is applied again (pixel-identical to the import). Preset values tuned on one night scene
+only.
+
 **30 s trial render on the render board** (`tools/board/kk2b-try30.sh`, installed on the board as
 `/var/lib/kk2b-render/bin/kk2b-try30`): `kk2b-try30 [export folder | export name | newest] [--dry-run]
 [--res N] [--export-text] [--reimport]` imports the export with the installed add-on when it has no
