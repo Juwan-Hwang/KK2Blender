@@ -63,11 +63,55 @@ for m in ("bl_ext.user_default.kkbp", "bl_ext.user_default.kk2blender"):
 from bl_ext.user_default.kk2blender import build, physics
 
 
+DISPLAY_SPACE = ("sRGB", "sRGB IEC61966-2.1")  # Blender 5's name for the sRGB display encoding first
+
+
+def _set_space(cs, names):
+    """cs.name = the first of names this OCIO config knows; returns the name set."""
+    for n in names:
+        try:
+            cs.name = n
+            return n
+        except (TypeError, ValueError):
+            continue
+    raise RuntimeError(f"none of the colour spaces {names} exists")
+
+
+def encode_colour_passthrough(enc, strip, src=None):
+    """Make the encode scene a pass-through for the rendered PNGs, so the video equals the PNGs up to
+    the H.264 loss: view Standard, look None, exposure 0, gamma 1, no curves, the PNGs and the sequencer
+    both in the sRGB display encoding the PNGs were saved in (render_settings sets the render's view to
+    Standard, so its PNGs are sRGB display values). A new scene defaults to AgX, which applied a second
+    tone curve to already-tonemapped frames."""
+    if src is not None:
+        try:
+            enc.display_settings.display_device = src.display_settings.display_device
+        except (TypeError, ValueError):
+            pass
+    vs = enc.view_settings
+    vs.view_transform = "Standard"
+    vs.look = "None"
+    vs.exposure = 0.0
+    vs.gamma = 1.0
+    vs.use_curve_mapping = False
+    if hasattr(vs, "use_white_balance"):
+        vs.use_white_balance = False
+    space = _set_space(strip.colorspace_settings, DISPLAY_SPACE)
+    _set_space(enc.sequencer_colorspace_settings, (space,) + DISPLAY_SPACE)
+    im = enc.render.image_settings
+    if hasattr(im, "color_management"):
+        im.color_management = "FOLLOW_SCENE"
+    print("ENCODE_COLOUR", enc.display_settings.display_device, vs.view_transform, vs.look,
+          strip.colorspace_settings.name, enc.sequencer_colorspace_settings.name, flush=True)
+
+
 def encode(src, o2, patch=None):
     """The PNGs as an MP4 through a fresh sequencer scene, with the sound. patch: a lossless, silent MP4
     of the PNGs one after another (gaps between ranges closed up) that kk2b-rerender splices into a chunk
     made by this same encode, so the patched frames get exactly the colour handling of the frames around
-    them (the fresh scene's view transform is applied again to the PNGs; inferred to darken highlights)."""
+    them. The PNGs already carry the render's look, so the encode scene passes them through unchanged
+    (encode_colour_passthrough); before 2026-12-29 a fresh scene's default AgX view was applied a second
+    time, which made every video greyer than its PNGs (PNG 221 -> video ~180)."""
     pngs = sorted(Path(frames_dir or (o2 / "frames")).glob("*.png"))
     if not pngs:
         return
@@ -80,6 +124,7 @@ def encode(src, o2, patch=None):
     st = strips.new_image("frames", str(pngs[0]), 1, src.frame_start)
     for f in pngs[1:]:
         st.elements.append(f.name)
+    encode_colour_passthrough(enc, st, src)
     if patch:
         pass
     elif audio and audio_wav and Path(audio_wav).exists():

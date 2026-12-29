@@ -21,6 +21,8 @@ For every chunk the frames touch:
     (losslessly, so their colours match the frames around them), then spliced into the existing chunk: the
     chunk is decoded, the new frames replace the old ones at the same positions, the video is encoded again
     with the chunk's own x264 settings (read from the file) and its audio stream is copied unchanged.
+Chunks encoded before 2026-12-29 went through a second (AgX) view transform and are greyer than chunks
+made now (the encode is a colour pass-through since then): re-render such chunks whole, don't patch frames in.
 Chunks the frames don't touch are not touched (byte-identical). The old chunk is kept in
 <chunks>/backup/sNNN.<date>.mp4. When every chunk of the clip exists, they are joined into
 <chunks>/<export>_full.mp4 (video copied, no re-encode; the whole timeline's sound mixed again by
