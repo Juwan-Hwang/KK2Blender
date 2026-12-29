@@ -63,7 +63,7 @@ Blender side (5.2 or later, Windows or Linux):
    frames are joined into an mp4.
 
 Lighting presets: **Studio lights** (default: Studio's own lights as real Blender lights, Unity's
-ambient light as the world), **Soft anime**, **Cinematic**, **Daylight**. Render presets: Preview, Final (EEVEE 1080p), Final 4K, Cycles.
+ambient light as the world), **Soft anime**, **Cinematic**, **Daylight**. Render presets: Preview, Final (EEVEE 1080p: 32 samples, shadow resolution 0.5, since 0.1.25), Final HQ (64 samples, full shadow resolution: the old Final, 3-6x slower), Final 4K, Cycles. EEVEE updates its shadow maps on every sample, so on a busy Studio scene the shadows were ~80% of a frame; 0.1.25's Final renders such a frame 3-6x faster with slightly softer shadow edges.
 
 **Endfield look** (0.1.9, KK2Blender > Endfield look > Apply): an Arknights: Endfield style toon layer over
 every KKBP character, ported from the Talos Shader Tech Preview's character shading. It reads ramps, the

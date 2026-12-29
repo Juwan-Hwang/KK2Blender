@@ -24,6 +24,11 @@ add, a little brighter where it overlaps something bright.
 The game works in gamma space, so the sums above are taken on gamma values (the texture decoded back
 with gamma 1/2.2) and the result is turned back to linear (gamma 2.2) before Blender adds it.
 
+Cost (0.1.25). A card adds light and blocks none, so a mesh drawn only with additive materials casts no
+shadow (`visible_shadow` off, Renderer Editor's shadow keys dropped): EEVEE then leaves it out of its
+shadow maps, which it updates on every sample, instead of evaluating the transparent card there. Its look
+is unchanged (a fully transparent surface cast nothing before either).
+
 `studio_add_rgb` is the pure model (tested without Blender); `apply` rebuilds the Blender materials.
 """
 
@@ -175,7 +180,8 @@ def build(mat, mode: str, colors: np.ndarray, alpha: np.ndarray, frames=None):
     out = node("ShaderNodeOutputMaterial", 2200, 100)
     links.new(add.outputs[0], out.inputs["Surface"])
     # Blend One One: order-independent, so it stays blended (sorting by origin can't misorder a sum);
-    # no depth write; back faces culled as the game's Cull Back; nothing it casts (fully transparent).
+    # no depth write; back faces culled as the game's Cull Back; nothing it casts (fully transparent;
+    # a mesh drawn only with such cards is left out of the shadows altogether, no_shadows).
     if hasattr(mat, "surface_render_method"):
         mat.surface_render_method = "BLENDED"
     mat.use_backface_culling = True
@@ -200,6 +206,30 @@ def build(mat, mode: str, colors: np.ndarray, alpha: np.ndarray, frames=None):
             curves = curves or anim.Curves(mat.node_tree, f"{mat.name} additive (KK2Blender)")
             curves.curve(f'nodes["{ALPHA_NODE}"].outputs[0].default_value', 0, frames, alpha, group="Item Alpha")
     return True
+
+
+def only_additive(obj) -> bool:
+    """Whether every material slot of a mesh holds an additive card."""
+    mats = [m for m in getattr(getattr(obj, "data", None), "materials", None) or []]
+    return bool(mats) and all(m is not None and m.get(TAG) for m in mats)
+
+
+def no_shadows(parts) -> int:
+    """Meshes drawn only with additive cards cast no shadow (see the module notes): `visible_shadow`
+    off and any keyed shadow casting removed. Returns how many."""
+    n = 0
+    for part in parts:
+        if getattr(part, "type", None) != "MESH" or not only_additive(part):
+            continue
+        ad = part.animation_data
+        if ad is not None and ad.action is not None:
+            from . import anim
+            c = anim.Curves(part, f"{part.name} (KK2Blender)")
+            for fc in [fc for fc in c.fcurves if fc.data_path == "visible_shadow"]:
+                c.fcurves.remove(fc)
+        part.visible_shadow = False
+        n += 1
+    return n
 
 
 def apply(parts, glb_materials, state_for, item_alpha_values, driven, frame_start, log=print, item_name=""):
@@ -234,6 +264,7 @@ def apply(parts, glb_materials, state_for, item_alpha_values, driven, frame_star
         if build(mat, mode, colors, alpha, _frames(n, frame_start)):
             done.append(mat.name)
     if done:
+        no_shadows(parts)
         log(f"{item_name}: {len(done)} additive material(s) drawn as the game adds them: {', '.join(done[:4])}")
     return done
 

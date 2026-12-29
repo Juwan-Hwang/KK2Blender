@@ -1,4 +1,16 @@
-"""Render presets: the engine, samples, colour management and output for a finished render."""
+"""Render presets: the engine, samples, colour management and output for a finished render.
+
+Speed (0.1.25, measured on the render board, DRIVE AGX Orin, bpy 5.2.4, a 16-character Studio scene at
+1080p): an EEVEE frame costs a fixed ~10 s (syncing the characters' meshes, KKBP's Shader to RGB
+materials) plus the shadows, which EEVEE updates on every sample: at 64 samples and shadow resolution
+1.0 the shadows were ~80% of the frame. Shadow resolution 0.5 cuts their cost to about a quarter
+(the Studio point light's shadow is soft anyway: its radius is range / 5), and 32 samples halve what is
+left; together a frame went from 48.6 s to about 14.5 s, and a busy one from 105 s to 16 s. The look
+changes little: shadow edges a little softer, slightly more sampling noise in soft shadows and motion.
+Final HQ keeps the old 64 samples at full shadow resolution. Tried and left alone because they changed
+nothing measurable: ray tracing, fast GI, a 2048 texture limit, a bigger shadow pool, shadow steps,
+characters left out of the point light's shadow, additive cards dithered or hidden.
+"""
 
 from __future__ import annotations
 
@@ -16,13 +28,15 @@ class RenderPreset:
     width: int
     raytracing: bool = True
     denoise: bool = True
+    shadow_resolution: float = 0.5    # EEVEE shadow_resolution_scale (see the module notes)
 
 
 PRESETS = {
     p.id: p for p in (
         RenderPreset("preview", "Preview (EEVEE, 720p)", "BLENDER_EEVEE", 16, 1280, raytracing=False),
-        RenderPreset("final", "Final (EEVEE, 1080p)", "BLENDER_EEVEE", 64, 1920),
-        RenderPreset("final_4k", "Final (EEVEE, 4K)", "BLENDER_EEVEE", 96, 3840),
+        RenderPreset("final", "Final (EEVEE, 1080p)", "BLENDER_EEVEE", 32, 1920),
+        RenderPreset("final_hq", "Final HQ (EEVEE, 1080p, slow)", "BLENDER_EEVEE", 64, 1920, shadow_resolution=1.0),
+        RenderPreset("final_4k", "Final (EEVEE, 4K)", "BLENDER_EEVEE", 64, 3840),
         RenderPreset("cycles", "Cycles (1080p)", "CYCLES", 256, 1920),
     )
 }
@@ -56,7 +70,7 @@ def apply(preset_id: str, aspect: float = 16 / 9, output: str = "//render/frame_
         e.taa_render_samples = p.samples
         e.taa_samples = 16
         for attr, value in (("use_raytracing", p.raytracing), ("use_shadows", True),
-                            ("shadow_resolution_scale", 1.0), ("use_gtao", True)):
+                            ("shadow_resolution_scale", p.shadow_resolution), ("use_gtao", True)):
             if hasattr(e, attr):
                 setattr(e, attr, value)
     else:

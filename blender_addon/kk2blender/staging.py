@@ -410,12 +410,14 @@ def _apply_texture_transform(parts, state_for, frame_start):
 def _apply_part_shadows(parts, shadow_track, frames):
     """Renderer Editor's shadow casting per renderer: Blender's object shadow visibility per frame; a
     renderer set to shadows only is hidden from the camera but casts."""
-    from . import item_state, look
+    from . import item_additive, item_state, look
     t = np.asarray(shadow_track, dtype=np.float64)
     for part in parts:
         ri = item_state.renderer_index(part)
         if part.type != "MESH" or ri is None or t.ndim != 2 or ri >= t.shape[1]:
             continue
+        if item_additive.only_additive(part):
+            continue  # an additive card casts nothing (item_additive.no_shadows)
         casts, only = look.shadow_modes(t[:, ri])
         if casts.all() and not only.any():
             continue
