@@ -39,11 +39,11 @@ def test_signature_ignores_what_the_importer_writes_but_sees_bundle_changes(tmp_
 def test_key_covers_kkbp_version_options_and_path(tmp_path):
     cc = _charcache()
     b = _bundle(tmp_path)
-    opts = {"use_rigify": False, "separation_type": "by_material"}
+    opts = {"armature": "fk", "separate_clothing": True}
     k = cc.cache_key(b, opts, kkbp="2026.11.25")
     assert k == cc.cache_key(b, dict(opts), kkbp="2026.11.25")
     assert k != cc.cache_key(b, opts, kkbp="2026.12.21")
-    assert k != cc.cache_key(b, {**opts, "use_rigify": True}, kkbp="2026.11.25")
+    assert k != cc.cache_key(b, {**opts, "armature": "rigify"}, kkbp="2026.11.25")
     blend, meta = cc.cache_paths(tmp_path / "cache", b, opts, kkbp="2026.11.25")
     assert blend.suffix == ".blend" and meta.suffix == ".json" and blend.stem == meta.stem
     assert blend.stem.startswith("20261218_Chara-") and k in blend.stem

@@ -41,7 +41,8 @@ Game side (Windows, KK with HF Patch):
 
 Blender side (5.2 or later, Windows or Linux):
 
-1. Install the KKBP extension zip (`kkbp-*.zip`).
+1. Install the KKBP extension zip (`kkbp-*.zip`), **v2026.12.21 or newer** (add-on 0.1.27+ checks it at import
+   and stops with a message on an older KKBP).
 2. Install the KK2Blender extension zip. It ships the Pillow wheels KKBP needs, which Blender installs
    with it (restart Blender once afterwards).
 3. Optional: build a map library with [kkbp-maps](https://github.com/kkbp-dev/kkbp-maps) and add it

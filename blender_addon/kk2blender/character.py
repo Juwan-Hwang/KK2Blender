@@ -10,6 +10,7 @@ from . import anim, face, k2t, matching, pose, shapes, space, visibility
 
 OUTFIT = "kkbp_outfit"  # KKBP's custom property: the Outfit an object or bone belongs to
 ID = "kkbp_id"  # KKBP's custom property: a material's bundle Id
+EYE_WIDE_OPEN = "Eye Wide Open"  # KKBP 2026.12.11+: the old Basis, a key on the Eye Default rest face
 
 
 def _np(m: Matrix) -> np.ndarray:
@@ -212,8 +213,31 @@ class CharacterBake:
                     kb.value = 0.0
         if done:
             self.log(f"animated {done} game blend shapes")
+            self.hold_eyes_wide_open()
             self.apply_gag_eyes()
         return done
+
+    def hold_eyes_wide_open(self):
+        """KKBP 2026.12.11+ (ADR 0068) rests the face on "Eye Default": the Basis and every key that isn't
+        an eye or gag pattern (our raw: game shapes) get Eye Default's offset, and "Eye Default" becomes
+        "Eye Wide Open", the old Basis. The game's own shapes already hold the game's eye openness, so
+        with "Eye Wide Open" at 1 the face is the game's own (the offset cancels);
+        at 0 it would be applied twice (eyes more closed, blinks over-closing). Body's key drives the
+        tears and gag-eye Parts' keys of the same name (KKBP's expression links)."""
+        held = 0
+        for obj in self.ch.parts():
+            if obj.type != "MESH" or obj.data.shape_keys is None:
+                continue
+            kb = obj.data.shape_keys.key_blocks.get(EYE_WIDE_OPEN)
+            if kb is None or kb == obj.data.shape_keys.reference_key:
+                continue
+            kb.slider_max = max(kb.slider_max, 1.0)
+            kb.value = 1.0
+            kb.mute = False
+            held += 1
+        if held:
+            self.log(f"held {EYE_WIDE_OPEN!r} at 1 on {held} mesh(es) (KKBP rests the face on Eye Default)")
+        return held
 
     def apply_gag_eyes(self):
         """With the game's shapes driving the face, KKBP's gag eyes (ADR 0042: one "Gag eyes" key, a

@@ -87,7 +87,7 @@ jobs:
           ~/blender/blender -b --factory-startup --python-exit-code 1 --python tests/blender/run_extras_0_1_12.py
       - name: KKBP (pinned) for the end-to-end test
         env:
-          KKBP_TAG: v2026.11.25
+          KKBP_TAG: v2026.12.21
           GH_TOKEN: ${{ github.token }}
         run: |
           git clone --depth 1 --branch "$KKBP_TAG" https://github.com/kkbp-dev/kkbp ~/kkbp-src

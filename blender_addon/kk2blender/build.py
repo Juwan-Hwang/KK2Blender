@@ -97,6 +97,16 @@ def trim_heap():
         pass
 
 
+class CharactersFailed(RuntimeError):
+    """Every character of the scene failed to import."""
+
+    def __init__(self, count, failures):
+        self.failures = list(failures)
+        first = self.failures[0] if self.failures else "unknown error"
+        super().__init__(f"All {count} character(s) failed to import, so the scene wasn't finished. "
+                         f"First error: {first}. See the system console for details.")
+
+
 def import_scene(path, lighting_preset="studio", render_preset="final", import_characters=True,
                  map_from_library=True, light_factor=1.0, extras: Extras | None = None,
                  character_cache=None) -> Report:
@@ -116,6 +126,8 @@ def import_scene(path, lighting_preset="studio", render_preset="final", import_c
     scene.frame_end = FRAME_START + folder.frame_count - 1
     scene.frame_set(FRAME_START)
     scene["kk2b_folder"] = str(folder.path)
+    if import_characters and folder.scene.get("characters") and kkbp_link.available():
+        kkbp_link.require_version()  # stop before anything is built: an older KKBP fails every character
     cached = None
     if character_cache and import_characters and folder.scene.get("characters") and kkbp_link.available() \
             and kkbp_link.pillow_ready():
@@ -176,10 +188,12 @@ def import_scene(path, lighting_preset="studio", render_preset="final", import_c
                         "Blender installs with the add-on: reinstall KK2Blender from its zip (Edit > Preferences > "
                         "Get Extensions > Install from Disk), restart Blender, then import again.")
         else:
+            attempted, failures = 0, []
             for ch_info in folder.scene.get("characters", []):
                 bundle_path = folder.bundles.get(ch_info["id"])
                 if bundle_path is None:
                     continue
+                attempted += 1
                 t0 = time.time()
                 try:
                     if cached and bundle_path in cached:
@@ -199,9 +213,14 @@ def import_scene(path, lighting_preset="studio", render_preset="final", import_c
                     import traceback
                     traceback.print_exc()  # the system console keeps the details
                     report.warn(f"{ch_info['name']}: {type(e).__name__}: {e}")
+                    failures.append(f"{ch_info['name']}: {type(e).__name__}: {e}")
                 finally:
                     release_image_buffers(bpy.data.images)
                     trim_heap()
+            if attempted and len(failures) == attempted:
+                # A scene with every character missing is never what was meant (a KKBP update that
+                # rejects our options did exactly this); stop instead of rendering an empty stage.
+                raise CharactersFailed(attempted, failures)
 
     try:
         from . import toon_lights

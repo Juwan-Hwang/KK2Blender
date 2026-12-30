@@ -42,16 +42,57 @@ def pillow_ready() -> bool:
     return True  # unknown layout: let the import report what's wrong
 
 
-# Import Options KK2Blender needs: the deform armature is what the bake drives, so no Rigify; clothing
-# is separated per material so each piece can be shown and hidden as the game did.
-IMPORT_OPTIONS = {
-    "use_rigify": False,
-    "separation_type": "by_material",
-}
+# The KKBP release this add-on is written against: its import option names (`armature`,
+# `separate_clothing`, KKBP 2026.12.02) and its rest face on "Eye Default" (2026.12.11, see
+# character.hold_eyes_wide_open). Older KKBP isn't supported.
+MIN_VERSION = (2026, 12, 21)
+ADDON_VERSION = "0.1.27"
+
+# Import Options KK2Blender needs: the deform armature is what the bake drives, so the plain FK armature
+# (no Rigify, no FBX export prep); clothing is separated per material so each piece can be shown and
+# hidden as the game did.
+IMPORT_OPTIONS = {"armature": "fk", "separate_clothing": True}
+
+
+class KkbpTooOld(Exception):
+    pass
+
+
+def version() -> str:
+    """KKBP's version from its manifest (or bl_info), 'unknown' if neither can be read."""
+    import re
+    from pathlib import Path
+    try:
+        pkg = api().__name__.rpartition(".")[0]
+        mod = sys.modules.get(pkg)
+        text = (Path(mod.__file__).parent / "blender_manifest.toml").read_text(encoding="utf-8")
+        m = re.search(r'^version\s*=\s*"([^"]+)"', text, re.M)
+        if m:
+            return m.group(1)
+        return ".".join(str(x) for x in getattr(mod, "bl_info", {}).get("version", ())) or "unknown"
+    except Exception:
+        return "unknown"
+
+
+def version_ok(text: str) -> bool:
+    try:
+        return tuple(int(x) for x in text.split(".")[:3]) >= MIN_VERSION
+    except ValueError:
+        return False
+
+
+def require_version():
+    """Raise KkbpTooOld unless the installed KKBP is MIN_VERSION or newer."""
+    found = version()
+    if not version_ok(found):
+        need = "v" + ".".join(f"{x:02d}" if i else str(x) for i, x in enumerate(MIN_VERSION))
+        raise KkbpTooOld(f"KK2Blender {ADDON_VERSION} needs KKBP {need} or newer (installed: {found}). "
+                         f"Install the newer KKBP extension zip and import again.")
 
 
 def import_character(bundle_path, extra_options: dict | None = None):
     """Imports one bundle; returns (kkbp Character, ImportResult)."""
+    require_version()
     kkbp = api()
     options = dict(IMPORT_OPTIONS)
     options.update(extra_options or {})

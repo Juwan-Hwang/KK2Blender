@@ -46,7 +46,8 @@ def main():
     for obj in ch.parts():
         if obj.type == "MESH" and obj.data.shape_keys:
             keys |= {k.name for k in obj.data.shape_keys.key_blocks}
-    for name in ("raw:eye_face.f00_def_op", "raw:eye_face.f00_def_cl", "raw:sk_open", "Eye Default"):
+    # KKBP 2026.12.11+ rests the face on our "Eye Default" and renames it "Eye Wide Open" (the old Basis).
+    for name in ("raw:eye_face.f00_def_op", "raw:eye_face.f00_def_cl", "raw:sk_open", "Eye Wide Open"):
         assert name in keys, f"shape key {name} is missing; have {sorted(keys)}"
 
     # Each bone's head is where skeleton.json puts it (glTF +Y up -> Blender +Z up).

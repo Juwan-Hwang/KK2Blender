@@ -70,6 +70,8 @@ def make_export(tmp: Path):
     # The game's own blend shapes, as our Studio exporter writes them (raw: targets, category other).
     builder.add_expression("cf_O_face", "raw:eye_face.f00_def_cl", "other", name=None, game_name="eye_face.f00_def_cl")
     builder.add_expression("cf_O_face", "raw:kuti_face.f00_a", "other", name=None, game_name="kuti_face.f00_a")
+    # The game's open eyes (our KkExpressionTable's "eye|0|Eye Default"): KKBP 2026.12.11+ rests the face on it.
+    builder.add_expression("cf_O_face", "Eye Default", "eye", game_name="デフォルト")
     bundle = builder.build(tmp / "meshes")
     bones = builder.bones
     by = {b["id"]: b for b in bones}
@@ -199,6 +201,29 @@ def main():
     assert abs(kb["raw:kuti_face.f00_a"].value - 0.5) < 1e-4
     assert kb["Eye Happy"].value == 0.0 and kb["Mouth Default"].value == 0.0
     assert any("game blend shapes" in line for line in report.lines), report.lines
+
+    # KKBP 2026.12.11+ rests the face on "Eye Default" and adds its offset to the raw keys too; with
+    # "Eye Wide Open" (the old Basis) held at 1 the offset cancels and the face is the game's.
+    ewo = kb.get("Eye Wide Open")
+    assert ewo is not None, "KKBP 2026.12.21 should rest the face on Eye Default"
+    assert ewo.value == 1.0 and not ewo.mute, (ewo.value, ewo.mute)
+    assert any("Eye Wide Open" in line for line in report.lines), report.lines
+    n = len(kb[0].data) * 3
+
+    def key_co(k):
+        a = np.empty(n)
+        k.data.foreach_get("co", a)
+        return a
+
+    for frame in (1, FRAMES):
+        scene.frame_set(frame)
+        mix = key_co(kb[0]).copy()
+        for k in list(kb)[1:]:
+            if k.value and not k.mute:
+                mix += k.value * (key_co(k) - key_co(k.relative_key))
+        want = key_co(ewo) + sum(k.value * (key_co(k) - key_co(kb[0])) for k in kb if k.name.startswith("raw:"))
+        print("frame", frame, "face vs old rest + raw shapes:", float(np.abs(mix - want).max()))
+        assert np.abs(mix - want).max() < 1e-5
 
     # Gag eyes: on from frame 4 (Blender 5), flat (the game's shapes already move the face).
     gk = kb.get("Gag eyes")

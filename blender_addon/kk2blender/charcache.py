@@ -53,18 +53,7 @@ def base_name(name: str) -> str:
 
 def kkbp_version() -> str:
     """KKBP's version from its manifest (or bl_info), 'unknown' if neither can be read."""
-    try:
-        import sys
-        pkg = kkbp_link.api().__name__.rpartition(".")[0]
-        mod = sys.modules.get(pkg)
-        root = Path(mod.__file__).parent
-        text = (root / "blender_manifest.toml").read_text(encoding="utf-8")
-        m = re.search(r'^version\s*=\s*"([^"]+)"', text, re.M)
-        if m:
-            return m.group(1)
-        return ".".join(str(x) for x in getattr(mod, "bl_info", {}).get("version", ())) or "unknown"
-    except Exception:
-        return "unknown"
+    return kkbp_link.version()
 
 
 IMPORTER_WRITES = ("kkbp_cache",)  # folders the importer writes into the bundle (its log, made textures)
@@ -139,6 +128,7 @@ def ensure(cache_dir, bundles, log=print, options: dict | None = None) -> dict:
     scene = bpy.context.scene
     view_layer = bpy.context.view_layer
     for b in missing:
+        tmp = None
         start = _snapshot()
         try:
             t0 = time.time()
@@ -164,6 +154,9 @@ def ensure(cache_dir, bundles, log=print, options: dict | None = None) -> dict:
                     collections[sid] = {"exclude": lc.exclude, "hide_viewport": lc.hide_viewport,
                                         "holdout": lc.holdout, "indirect_only": lc.indirect_only}
             blend, meta = paths[b]
+            fixed = repair_shape_key_owners(new["meshes"])
+            if fixed:
+                log(f"character cache: {', '.join(fixed)}: shape keys had no owner; re-owned before writing")
             tmp = blend.with_name(blend.name + f".{os.getpid()}.part")
             bpy.data.libraries.write(str(tmp), set(tops) | set(loose), path_remap="ABSOLUTE", fake_user=False,
                                      compress=False)
@@ -178,9 +171,53 @@ def ensure(cache_dir, bundles, log=print, options: dict | None = None) -> dict:
             _drop_older(blend)
             log(f"character cache: {info['character_name']} imported in {t_import:.1f} s, saved "
                 f"{blend.stat().st_size / 1048576:.0f} MB in {time.time() - t0 - t_import:.1f} s")
+        except Exception as e:  # e.g. a full disk: imported the plain way in the scene instead
+            import traceback
+            traceback.print_exc()
+            log(f"character cache: {Path(b).name} not cached ({type(e).__name__}: {str(e).splitlines()[0]}); "
+                f"it is imported with KKBP in the scene instead")
+            paths.pop(b, None)
+            if tmp is not None and Path(tmp).exists():
+                Path(tmp).unlink()
         finally:
             _remove_made(start)
     return paths
+
+
+def repair_shape_key_owners(meshes) -> list:
+    """Gives every mesh whose shape keys have no owner (Key.user unset) a copy of itself, which copies the
+    keys with a valid owner, and moves every user of the mesh and of its old keys (objects, driver
+    targets) to the copies. KKBP v2026.12.21 sometimes leaves a character's body key ("cf_O_face") with
+    an empty owner pointer; Blender's partial write then reports "'from' pointer is invalid" as an error
+    and bpy.data.libraries.write raises, so that character could not be cached. Returns the mesh names."""
+    fixed = []
+    for me in list(meshes):
+        try:
+            key = me.shape_keys
+        except ReferenceError:
+            continue
+        if key is None or key.user == me:
+            continue
+        reown_shape_keys(me)
+        fixed.append(me.name.removesuffix(".kk2b_unowned_keys"))
+    return fixed
+
+
+def reown_shape_keys(me):
+    """repair_shape_key_owners for one mesh; returns the copy that replaces it (same name)."""
+    key = me.shape_keys
+    name, key_name = me.name, key.name if key is not None else None
+    copy = me.copy()
+    new_key = copy.shape_keys
+    me.user_remap(copy)
+    if new_key is not None:
+        key.user_remap(new_key)
+    me.name = name + ".kk2b_unowned_keys"
+    copy.name = name
+    if new_key is not None:
+        key.name = key_name + ".kk2b_unowned"
+        new_key.name = key_name
+    return copy
 
 
 def _remove_made(start):
