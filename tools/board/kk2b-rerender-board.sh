@@ -23,6 +23,10 @@
 #   --samples N   render samples (default: what the import set)
 #   --engine eevee|cycles   (default: what the import set, EEVEE)
 #   --export-text draw Text Plugin subtitles with the export's own pictures (default: a Blender font)
+#   --char-cache DIR  where each character's KKBP import is kept between imports (default /opt/m/kk2b/work/char_cache/<export>;
+#                 add-on 0.1.26+): the first import of an export makes it, later imports (other chunks) append
+#                 from it. A new KKBP, Blender or bundle makes new files by itself.
+#   --no-char-cache   import every character with KKBP (as before 0.1.26)
 #   --keep-llm    don't stop/start seppia-serve (the caller does it, e.g. the WSL kk2b-rerender)
 #   --dry-run     print the plan only
 #
@@ -44,7 +48,7 @@ export HOME=$ROOT TMPDIR=/opt/m/kk2b/tmp KK2BLENDER_FONTS=$ROOT/fonts
 die() { echo "kk2b-rerender: $*" >&2; exit 2; }
 
 target= spec= seconds=0 from= to= out= fdir= video= wav= patch= reimport=0 res=1080 lighting=studio grading=off
-samples= engine= text_font=1 keep_llm=0 dry=0
+samples= engine= text_font=1 keep_llm=0 dry=0 ccache=
 while [ $# -gt 0 ]; do
   case "$1" in
     --frames) shift; spec=${1:-}; seconds=0 ;;
@@ -63,9 +67,11 @@ while [ $# -gt 0 ]; do
     --samples) shift; samples=${1:-}; [[ "$samples" =~ ^[0-9]+$ ]] || die "--samples wants a number" ;;
     --engine) shift; engine=${1:-}; [[ "$engine" =~ ^(eevee|cycles)$ ]] || die "--engine wants eevee or cycles" ;;
     --export-text) text_font=0 ;;
+    --char-cache) shift; ccache=${1:-} ;;
+    --no-char-cache) ccache=none ;;
     --keep-llm) keep_llm=1 ;;
     --dry-run) dry=1 ;;
-    -h|--help) sed -n '2,35p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,39p' "$0"; exit 0 ;;
     -*) die "unknown option $1 (see --help)" ;;
     *) target=$1 ;;
   esac
@@ -119,7 +125,9 @@ echo "PNGs        $fdir"
 [ "$addon" != "not installed" ] || die "the KK2Blender add-on isn't installed for $PY"
 [ -x "$PY" ] && [ -f "$CHUNK" ] && [ -f "$FRAMESPEC" ] || die "missing $PY, $CHUNK or $FRAMESPEC"
 
+[ -n "$ccache" ] || ccache=$WORK/char_cache/$name
 cmd_import="$PY $CHUNK -- $exp $out phase import"
+[ "$ccache" = none ] || cmd_import="$cmd_import char_cache $ccache"
 opts="phase unity res $res frames $ranges frames_dir $fdir text_font $text_font refresh_look 1 lighting $lighting"
 [ "$grading" = off ] && opts="$opts grading_off 1"
 [ -n "$samples" ] && opts="$opts samples $samples"
@@ -163,7 +171,7 @@ set -o pipefail
 if [ "$step" = import ]; then
   echo "== importing (takes a while)"
   rm -f "$out/.import_key"
-  $cmd_import 2>&1 | tee -a "$log" | { grep --line-buffered -E 'IMPORT_SECONDS|SAVE_SECONDS|Traceback|Error' || true; } \
+  $cmd_import 2>&1 | tee -a "$log" | { grep --line-buffered -E 'IMPORT_SECONDS|SAVE_SECONDS|character cache|Traceback|Error' || true; } \
     || die "import failed, see $log"
   echo "$key" > "$out/.import_key"
 fi

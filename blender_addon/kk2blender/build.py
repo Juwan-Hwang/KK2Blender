@@ -98,7 +98,10 @@ def trim_heap():
 
 
 def import_scene(path, lighting_preset="studio", render_preset="final", import_characters=True,
-                 map_from_library=True, light_factor=1.0, extras: Extras | None = None) -> Report:
+                 map_from_library=True, light_factor=1.0, extras: Extras | None = None,
+                 character_cache=None) -> Report:
+    """character_cache: a folder for charcache: each character's KKBP import is made once, kept there and
+    appended by later imports of the same export (a chunked render imports the export once per chunk)."""
     report = Report()
     extras = extras or Extras()
     started = time.time()
@@ -113,6 +116,20 @@ def import_scene(path, lighting_preset="studio", render_preset="final", import_c
     scene.frame_end = FRAME_START + folder.frame_count - 1
     scene.frame_set(FRAME_START)
     scene["kk2b_folder"] = str(folder.path)
+    cached = None
+    if character_cache and import_characters and folder.scene.get("characters") and kkbp_link.available() \
+            and kkbp_link.pillow_ready():
+        from . import charcache
+        t0 = time.time()
+        try:
+            cached = charcache.ensure(character_cache, [folder.bundles[c["id"]] for c in folder.scene["characters"]
+                                                        if c["id"] in folder.bundles], report.info)
+        except Exception as e:  # the plain import still works
+            import traceback
+            traceback.print_exc()
+            report.warn(f"character cache not used: {type(e).__name__}: {e}")
+            cached = None
+        report.info(f"character cache ready in {time.time() - t0:.1f} s")
 
     root = staging._collection(f"KK2Blender {folder.path.name}")
     stage = bpy.data.collections.new("Stage")
@@ -165,8 +182,12 @@ def import_scene(path, lighting_preset="studio", render_preset="final", import_c
                     continue
                 t0 = time.time()
                 try:
-                    ch, result = kkbp_link.import_character(bundle_path)
-                    for w in result.warnings:
+                    if cached and bundle_path in cached:
+                        ch, kkbp_warnings = charcache.append(*cached[bundle_path], report.info)
+                    else:
+                        ch, result = kkbp_link.import_character(bundle_path)
+                        kkbp_warnings = result.warnings
+                    for w in kkbp_warnings:
                         report.warn(f"{ch_info['name']}: KKBP: {w}")
                     tracks = folder.character_tracks(ch_info)
                     character.apply(ch, ch.bundle(), tracks, FRAME_START,

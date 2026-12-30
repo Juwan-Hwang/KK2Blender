@@ -236,10 +236,20 @@ unchanged, frame count checked). `--join` only joins the chunks. Other chunks st
 ones are kept in `backup/`. When all chunks exist they are joined into `<export>_full.mp4` (video stream
 copied, the whole timeline's sound mixed again). Times are the frame shown then: 80s = frame 2401 at 30 fps,
 80s-84s = frames 2401-2520. The board renders detached from ssh; the LLM service is stopped meanwhile and
-started again. Needs an ffmpeg on WSL (`/root/kk2b_tools/ffmpeg`, fetched by the installer). Known: the chunk encode
-(`kk2b_render_chunk.py` `encode()`) runs the finished PNGs through a fresh scene whose view transform is AgX
-(the `bpy.data.scenes.new` default), so chunk videos are tone-mapped twice and duller than the PNGs (highlights
-compressed); left as is for now so new chunks match the rendered ones.
+started again. Needs an ffmpeg on WSL (`/root/kk2b_tools/ffmpeg`, fetched by the installer). Since 2026-12-29 the chunk
+encode passes the rendered PNGs through unchanged (before, a fresh scene's AgX view tone-mapped them twice).
+
+**Character cache** (add-on 0.1.26, `charcache.py`; `build.import_scene(..., character_cache=DIR)`, board
+`kk2b_render_chunk.py ... char_cache DIR`, on by default in the board's `kk2b-rerender`, folder
+`/opt/m/kk2b/work/char_cache/<export>`, `--no-char-cache` to turn it off): a chunked render imports the export
+once per 900-frame chunk, and KKBP's character imports were ~95% of each import (~69 min for 16 characters
+on the board) although they never change between chunks. The first import of an export imports each
+character with KKBP alone in the still empty file and writes it to a .blend of its own
+(`bpy.data.libraries.write`); every import appends them from there and runs only KK2Blender's own part
+(`character.apply`). Fresh and cached imports therefore build the scene from the same appended data. The
+key covers the KKBP and Blender versions, the import options and the bundle's files, so a KKBP upgrade
+rebuilds the cache by itself. View-layer state a .blend doesn't keep is restored from a JSON beside it; each
+append gets a new KKBP character key; node groups/images KKBP shares are shared again.
 The add-on's sidebar has the same frame list for a single blend: **Render only these frames** (0.1.24)
 renders just "40-50, 80s-84s" (counted from the scene's first frame) to the Output path as images.
 

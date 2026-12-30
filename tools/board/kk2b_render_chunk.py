@@ -17,6 +17,9 @@ renders them all). frames_dir / video: where the PNGs and the MP4 go (default <o
 patch_video <mp4>: also encode all the PNGs, one after another, as a lossless silent MP4 through the same
 encode (kk2b-rerender splices its frames into an existing chunk). samples / engine: override the blend's render samples / engine
 (default: keep what the import set, as the chunk queue does).
+char_cache <dir>: (import) keep each character's KKBP import in <dir> and append it from there on the next
+import of the same export (build.import_scene character_cache, add-on 0.1.26+): a chunked render
+imports the export once per chunk, and KKBP was ~95% of that import.
 import: build scene from export, save <out_dir>/scene.blend, exit (frees import transients).
 unity/blender: load scene.blend, render frames to <out_dir>/<mode>/frames, encode video.mp4.
 User parameters unchanged: full length, 1080p, subdivision 1, blender mode all extras on.
@@ -45,6 +48,7 @@ do_encode = opt.get("encode", "1") == "1"
 patch_video = opt.get("patch_video")
 samples = int(opt["samples"]) if "samples" in opt else None
 engine = opt.get("engine")
+char_cache = opt.get("char_cache")
 if lighting_preset or exposure is not None:
     refresh_look = True
 os.environ.setdefault("KK2BLENDER_FONTS", "/var/lib/kk2b-render/fonts")
@@ -190,7 +194,8 @@ try:
     if phase == "import":
         say("importing")
         t = time.time()
-        rep = build.import_scene(str(exp / "scene.json"), "studio", "final", True, False, 1.0)
+        kw = {"character_cache": char_cache} if char_cache else {}
+        rep = build.import_scene(str(exp / "scene.json"), "studio", "final", True, False, 1.0, **kw)
         (out / "import_report.txt").write_text(
             "\n".join(rep.lines + ["WARN " + w for w in rep.warnings]), encoding="utf-8")
         print("IMPORT_SECONDS", round(time.time() - t, 1), flush=True)
