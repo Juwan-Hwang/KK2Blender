@@ -12,7 +12,9 @@ These projects were studied for their logic and approach:
 - xukmi/KKShadersPlus (MIT, Copyright (c) xukmi): its shading term (light x 0.6 + `_CustomAmbient`, the
   *VertFrag.cginc files), how it takes Unity's vertex lights (KKPVertexLights.cginc) and its KKP rim.
   The behaviour is re-implemented as our own Blender node group and Python (`toon_lights.py`, add-on
-  0.1.15-0.1.19; 0.1.19 draws the lights as real Blender lights); no shader code is copied.
+  0.1.15-0.1.19; 0.1.19 draws the lights as real Blender lights); no shader code is copied. Add-on
+  0.1.28 also follows its alpha-mask clip rule (min(max(1 - _alpha_a, R), max(1 - _alpha_b, G)) >= 0.5)
+  when keying KKBP's Force visibility from the clothes state (`item_state.force_visibility`); nothing copied.
 - IllusionMods/KoikatsuModdingTools (MIT, Copyright (c) 2020 IllusionMods): how MaterialEditor's
   BetterMatcap shader looks up its `_Matcap` texture (the view-space reflection and its sphere-map
   coordinate) and draws it unlit. Re-implemented as our own Blender nodes (`matcap.py`, add-on 0.1.16);

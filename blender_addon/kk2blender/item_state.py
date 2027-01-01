@@ -159,6 +159,47 @@ def mask_off_frames(clothes: np.ndarray) -> np.ndarray:
     return (f[:, 0] < 0.5) & (f[:, 1] < 0.5)
 
 
+# Renderers whose material ChaControl.ChangeAlphaMask gives the top's (_alpha_a, _alpha_b) besides the
+# body: the bra's two meshes (ObjBraDef/ObjBraNuge, which carry the top's bra mask) and the top's inner
+# meshes (ObjInnerDef/ObjInnerNuge). Every other clothing material keeps its own flags.
+TOP_MASKED_RENDERERS = ("o_bra_a", "o_bra_b", "o_inner_a", "o_inner_b")
+
+
+def top_masked(role, renderer_names) -> bool:
+    """Whether a material's alpha mask follows the top's clothes state: the body's, and a material drawn
+    by one of TOP_MASKED_RENDERERS (`renderer_names`: the leaf names of the renderers that draw it)."""
+    if role == "body":
+        return True
+    return any(str(n).rsplit("/", 1)[-1] in TOP_MASKED_RENDERERS for n in (renderer_names or ()))
+
+
+def force_visibility(clothes: np.ndarray, normal: float = 2.0) -> np.ndarray:
+    """(frames,) KKBP "Force visibility" for a material whose alpha mask follows the top's state.
+
+    The game keeps a texel where min(max(1 - _alpha_a, R), max(1 - _alpha_b, G)) >= 0.5 (R, G: the
+    mask's channels). KKBP's alpha-mask parser keeps it where R is white at Force visibility 2, where R or
+    G is white at 1, and everywhere at 0 (KKBP ADR 0057). So: top on (1, 1) -> `normal` (KKBP's 2), half
+    off (0, 1) -> 1 (G alone; KK masks are white in G wherever they are white in R), off (0, 0) -> 0."""
+    f = body_mask_flags(clothes)
+    normal = float(normal)
+    out = np.full(len(f), normal)
+    half = (f[:, 0] < 0.5) & (f[:, 1] >= 0.5)
+    out[half] = min(normal, 1.0)
+    out[(f[:, 0] < 0.5) & (f[:, 1] < 0.5)] = 0.0
+    return out
+
+
+def alpha_mask_uv(floats) -> int:
+    """Which UV set the game samples a clothing material's alpha mask with: 1 when the material's
+    `_AlphaMaskuv` toggle is on (Shader Forge/main_opaque2 and the Koikano clothes shaders; a body-tights
+    bra carries the top's bra mask in its second UV set, laid out like the body), else 0."""
+    try:
+        v = float((floats or {}).get("_AlphaMaskuv", 0.0))
+    except (TypeError, ValueError):
+        return 0
+    return 1 if v >= 0.5 else 0
+
+
 # --- lights ---------------------------------------------------------------------------------------
 
 def light_shadow(track: np.ndarray) -> np.ndarray:

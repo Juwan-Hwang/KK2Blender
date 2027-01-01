@@ -2081,6 +2081,112 @@ def test_render_only_these_frames_0_1_24():
     assert len(list(tmp.iterdir())) == 3
 
 
+def test_alpha_mask_second_uv_set_0_1_28():
+    # KKBP's template tree: one UV Map (the first set) -> "UV Scale" mapping -> normal and alpha mask.
+    # A material with _AlphaMaskuv on reads its alpha mask with the second set; the rest keep the first.
+    reset()
+    mat = bpy.data.materials.new("cf_m_bodytights_4")
+    t = mat.node_tree
+    uv = t.nodes.new("ShaderNodeUVMap"); uv.name = "UV Map.001"
+    mp = t.nodes.new("ShaderNodeMapping"); mp.name = "UV Scale"; mp.vector_type = "VECTOR"
+    mp.inputs["Scale"].default_value = (1.0, 2.0, 1.0)
+    nrm = t.nodes.new("ShaderNodeTexImage"); nrm.name = "tex.normal"
+    am = t.nodes.new("ShaderNodeTexImage"); am.name = "tex.alpha_mask"
+    t.links.new(uv.outputs["UV"], mp.inputs["Vector"])
+    t.links.new(mp.outputs["Vector"], nrm.inputs["Vector"])
+    t.links.new(mp.outputs["Vector"], am.inputs["Vector"])
+    for _ in range(2):  # idempotent
+        assert character._alpha_mask_uv_rewire(am, "uv_nipple_and_shine", character.CharacterBake.ALPHA_UV_NODE,
+                                               character.CharacterBake.ALPHA_UV_MAPPING)
+    mp2 = am.inputs["Vector"].links[0].from_node
+    assert mp2.name == character.CharacterBake.ALPHA_UV_MAPPING and mp2.vector_type == "VECTOR"
+    assert tuple(mp2.inputs["Scale"].default_value) == (1.0, 2.0, 1.0)
+    uv2 = mp2.inputs["Vector"].links[0].from_node
+    assert uv2.bl_idname == "ShaderNodeUVMap" and uv2.uv_map == "uv_nipple_and_shine"
+    assert nrm.inputs["Vector"].links[0].from_node == mp and uv.uv_map == ""
+    assert len([n for n in t.nodes if n.bl_idname == "ShaderNodeUVMap"]) == 2
+    # a second run with another name only renames the set
+    character._alpha_mask_uv_rewire(am, "uv2", character.CharacterBake.ALPHA_UV_NODE, character.CharacterBake.ALPHA_UV_MAPPING)
+    assert uv2.uv_map == "uv2" and len([n for n in t.nodes if n.bl_idname == "ShaderNodeUVMap"]) == 2
+
+
+def test_alpha_masks_follow_the_top_state_0_1_28():
+    # Force visibility keyed from the clothes channel on the body and the bra's o_bra_b material, not on
+    # the bra's lower part; _AlphaMaskuv materials read their mask with the second UV set.
+    reset()
+    import types as _types
+    fake_pkg = _types.ModuleType("fakekkbp"); fake_pkg.__name__ = "fakekkbp.api"
+    templates = _types.ModuleType("fakekkbp.templates")
+    sockets = {}
+
+    def make(name):
+        m = bpy.data.materials.new(name)
+        g = m.node_tree.nodes.new("ShaderNodeGroup")
+        grp = bpy.data.node_groups.new(name + " shader", "ShaderNodeTree")
+        grp.interface.new_socket("Force visibility", in_out="INPUT", socket_type="NodeSocketInt")
+        g.node_tree = grp
+        g.name = "shader"
+        g.inputs["Force visibility"].default_value = 2
+        uv = m.node_tree.nodes.new("ShaderNodeUVMap"); mp = m.node_tree.nodes.new("ShaderNodeMapping"); mp.name = "UV Scale"
+        am = m.node_tree.nodes.new("ShaderNodeTexImage"); am.name = "tex.alpha_mask"
+        m.node_tree.links.new(uv.outputs["UV"], mp.inputs["Vector"]); m.node_tree.links.new(mp.outputs["Vector"], am.inputs["Vector"])
+        sockets[m.name] = g.inputs["Force visibility"]
+        return m
+
+    templates.params = lambda mat: ("force_visibility",)
+    templates.param = lambda mat, name: sockets[mat.name]
+    templates.texture_node = lambda mat, slot: mat.node_tree.nodes.get("tex.alpha_mask")
+    sys.modules["fakekkbp.templates"] = templates
+    from kk2blender import kkbp_link
+    old_api = kkbp_link.api
+    kkbp_link.api = lambda: fake_pkg
+    try:
+        objs = []
+        mats = {}
+        for name, mid in (("body", "cf_m_body"), ("bra_b", "cf_m_bodytights_4"), ("bot_b", "cf_m_bodytights_2")):
+            me = bpy.data.meshes.new(name)
+            me.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
+            me.uv_layers.new(name="uv_main"); me.uv_layers.new(name="uv_nipple_and_shine")
+            m = make(mid); m["kkbp_id"] = mid; me.materials.append(m); mats[mid] = m
+            o = bpy.data.objects.new(name, me); bpy.context.scene.collection.objects.link(o); objs.append(o)
+        N = _types.SimpleNamespace
+        mat = lambda mid, role=None, floats=None, tex=(): N(id=mid, name=mid, role=role, floats=floats or {},
+                                                              textures=tuple(N(role=r) for r in tex))
+        bundle = N(materials=[mat("cf_m_body", "body", tex=()), mat("cf_m_bodytights_4", floats={"_AlphaMaskuv": 1}, tex=("alpha_mask",)),
+                              mat("cf_m_bodytights_2", floats={"_AlphaMaskuv": 1})],
+                   passes=[N(meshes=[N(id="m0", name="o_body_a", materials=("cf_m_body",)),
+                                     N(id="m1", name="o_bra_b", materials=("cf_m_bodytights_4",)),
+                                     N(id="m2", name="o_body_allbodytights_bot_b", materials=("cf_m_bodytights_2",))])])
+        clothes = np.zeros((4, 9)); clothes[:, 0] = [0, 1, 3, 1]
+
+        class T:
+            frame_count = 4
+            header = {}
+            def __contains__(self, k):
+                return k == "clothes"
+            def full(self, k):
+                return clothes
+        bake = character.CharacterBake.__new__(character.CharacterBake)
+        bake.ch = N(parts=lambda: objs); bake.bundle = bundle; bake.tracks = T(); bake.frame_start = 1
+        bake.log = print; bake.n = 4; bake.map = {}
+        bake.apply_body_alpha_mask()
+        bake.apply_alpha_mask_uv()
+        scene = bpy.context.scene
+        for f, want in zip(range(1, 5), [2, 1, 0, 1]):
+            scene.frame_set(f)
+            assert sockets["cf_m_body"].default_value == want, (f, sockets["cf_m_body"].default_value)
+            assert sockets["cf_m_bodytights_4"].default_value == want
+            assert sockets["cf_m_bodytights_2"].default_value == 2
+        am = mats["cf_m_bodytights_4"].node_tree.nodes["tex.alpha_mask"]
+        assert am.inputs["Vector"].links[0].from_node.inputs["Vector"].links[0].from_node.uv_map == "uv_nipple_and_shine"
+        # no alpha mask texture in the bundle, or no _AlphaMaskuv: untouched
+        for mid in ("cf_m_bodytights_2", "cf_m_body"):
+            assert mats[mid].node_tree.nodes["tex.alpha_mask"].inputs["Vector"].links[0].from_node.name == "UV Scale"
+    finally:
+        kkbp_link.api = old_api
+        sys.modules.pop("fakekkbp.templates", None)
+
+
 _WANT = [w for w in os.environ.get("KK2B_TESTS", "").split(",")] or [""]
 TESTS = [v for k, v in sorted(globals().items())
          if k.startswith("test_") and any(w in k for w in _WANT)]  # KK2B_TESTS: run a subset (comma-separated)

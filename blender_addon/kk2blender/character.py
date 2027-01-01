@@ -574,33 +574,56 @@ class CharacterBake:
         if unmatched:
             self.log(f"material values that changed but have no KKBP parameter: {', '.join(sorted(unmatched)[:10])}")
 
-    # --- body alpha mask ------------------------------------------------------------------
+    # --- alpha masks: the top's state and the mask's UV set -----------------------------------------
 
-    def apply_body_alpha_mask(self):
-        """The game cuts the skin away under the clothes with the outfit's alpha mask only while the top
-        is on (_alpha_a/_alpha_b, from the clothes state); with the clothes taken off it draws the whole
-        body. KKBP always applies the outfit's mask, which leaves a character whose clothes are off
-        see-through where they would be. Force visibility 0 shows the whole body: keyed on the frames
-        the game draws it whole (item_state.mask_off_frames)."""
-        from . import item_state, kkbp_link
+    def _renderer_names_by_material(self) -> dict:
+        """{bundle material Id: leaf names of the game renderers whose meshes use it}."""
+        known = self.mapped("meshes")
+        out: dict = {}
+        for p in self.bundle.passes:
+            for mesh in p.meshes:
+                names = {mesh.name}
+                path = known.get(mesh.id, {}).get("path")
+                if path:
+                    names.add(path.rsplit("/", 1)[-1])
+                for mid in mesh.materials:
+                    out.setdefault(mid, set()).update(names)
+        return out
+
+    def _kkbp_templates(self):
         import sys
-        if "clothes" not in self.tracks:
-            return
-        off = item_state.mask_off_frames(self.tracks.full("clothes"))
-        if not off.any():
-            return
+        from . import kkbp_link
         try:
             pkg = kkbp_link.api().__name__.rpartition(".")[0]
         except kkbp_link.KkbpMissing:
+            return None
+        return sys.modules.get(pkg + ".templates")
+
+    def apply_body_alpha_mask(self):
+        """The game cuts the skin and clothes under the top with alpha masks whose flags follow the top's
+        clothes state (ChaControl.ChangeAlphaMask: _alpha_a/_alpha_b on the body, the bra's meshes and
+        the top's inner meshes; dressed (1, 1), half off (0, 1), off (0, 0)). KKBP always applies the
+        dressed rule (Force visibility 2), so with the top half off or off the body and a body-tights
+        bra were cut where the top no longer covers them: skin showing through the bra, or the body
+        see-through. Force visibility is keyed per frame from the "clothes" channel
+        (item_state.force_visibility) on those materials only."""
+        from . import item_state
+        if "clothes" not in self.tracks:
             return
-        templates = sys.modules.get(pkg + ".templates")
+        clothes = self.tracks.full("clothes")
+        flags = item_state.body_mask_flags(clothes)
+        if (flags >= 0.5).all():
+            return  # dressed on every frame: KKBP's own rule
+        templates = self._kkbp_templates()
         if templates is None:
             return
-        body_ids = {m.id for m in self.bundle.materials if getattr(m, "role", None) == "body"}
+        names = self._renderer_names_by_material()
+        ids = {m.id for m in self.bundle.materials
+               if item_state.top_masked(getattr(m, "role", None), names.get(m.id, ()))}
         frames = _frames(self.n, self.frame_start)
         done = []
         for mat in {m for o in self.ch.parts() if o.type == "MESH" for m in o.data.materials if m}:
-            if mat.get(ID) not in body_ids:
+            if mat.get(ID) not in ids:
                 continue
             try:
                 if "force_visibility" not in templates.params(mat):
@@ -611,16 +634,61 @@ class CharacterBake:
             if socket.is_output:
                 continue
             normal = socket.default_value
-            values = np.where(off, 0.0, float(normal))
+            values = item_state.force_visibility(clothes, float(normal))
             socket.default_value = type(normal)(values[0])  # an int socket in KKBP's templates
-            if not off.all():
+            if np.any(values != values[0]):
                 owner = socket.id_data
                 anim.Curves(owner, f"{owner.name} values (KK2Blender)").curve(
-                    socket.path_from_id() + ".default_value", 0, frames, values, group="Body alpha mask",
+                    socket.path_from_id() + ".default_value", 0, frames, values, group="Alpha mask",
                     interpolation="CONSTANT")
             done.append(mat.name)
         if done:
-            self.log(f"body shown whole while the clothes are off ({int(off.sum())} frames): {', '.join(done)}")
+            half = int(((flags[:, 0] < 0.5) & (flags[:, 1] >= 0.5)).sum())
+            off = int(((flags[:, 0] < 0.5) & (flags[:, 1] < 0.5)).sum())
+            self.log(f"alpha masks follow the top's state ({half} frames half off, {off} off): {', '.join(sorted(done))}")
+
+    ALPHA_UV_NODE = "KK2Blender alpha mask UV"
+    ALPHA_UV_MAPPING = "KK2Blender alpha mask UV Scale"
+
+    def apply_alpha_mask_uv(self):
+        """A clothing material whose `_AlphaMaskuv` is on samples its alpha mask with the mesh's second UV
+        set in the game (a body-tights bra carries the top's bra mask there). KKBP reads every texture
+        with the first, so the mask landed on the wrong part of the garment and cut holes where the game
+        draws cloth. The mask's image node gets its own UV Map node on the second UV set (through a copy of
+        the template's UV Scale mapping); the material's other textures keep the first."""
+        from . import item_state
+        wanted = {m.id for m in self.bundle.materials
+                  if item_state.alpha_mask_uv(getattr(m, "floats", None)) == 1 and _has_alpha_mask(m)}
+        if not wanted:
+            return
+        templates = self._kkbp_templates()
+        if templates is None:
+            return
+        users: dict = {}
+        for o in self.ch.parts():
+            if o.type != "MESH":
+                continue
+            for m in o.data.materials:
+                if m is not None and m.get(ID) in wanted:
+                    users.setdefault(m, []).append(o)
+        done, skipped = [], []
+        for mat, objs in users.items():
+            second = {o.data.uv_layers[1].name if len(o.data.uv_layers) > 1 else None for o in objs}
+            if len(second) != 1 or None in second:
+                skipped.append(mat.name)
+                continue
+            try:
+                node = templates.texture_node(mat, "alpha_mask")
+            except Exception:
+                node = None
+            if node is not None and _alpha_mask_uv_rewire(node, second.pop(), self.ALPHA_UV_NODE, self.ALPHA_UV_MAPPING):
+                done.append(mat.name)
+            else:
+                skipped.append(mat.name)
+        if done:
+            self.log(f"alpha masks read with the second UV set (_AlphaMaskuv): {', '.join(sorted(done))}")
+        if skipped:
+            self.log(f"alpha masks left on the first UV set (no second UV set on every mesh): {', '.join(sorted(skipped))}")
 
     # --- the scene's toon globals and shadow casting -------------------------------------------
 
@@ -769,6 +837,46 @@ class CharacterBake:
                 break
 
 
+def _has_alpha_mask(material) -> bool:
+    return any(getattr(t, "role", None) == "alpha_mask" for t in getattr(material, "textures", None) or ())
+
+
+def _alpha_mask_uv_rewire(node, uv_name: str, uv_node_name: str, mapping_name: str) -> bool:
+    """Feeds an image node from its own UV Map node on `uv_name`, through a copy of the Mapping node that
+    fed it (if any). Idempotent. False when the node has no Vector input."""
+    tree = node.id_data
+    vec = node.inputs.get("Vector")
+    if vec is None:
+        return False
+    upstream = vec.links[0].from_node if vec.is_linked else None
+    if upstream is not None and upstream.name == mapping_name:
+        uv = upstream.inputs[0].links[0].from_node if upstream.inputs[0].is_linked else None
+        if uv is not None and uv.bl_idname == "ShaderNodeUVMap":
+            uv.uv_map = uv_name
+            return True
+    if upstream is not None and upstream.bl_idname == "ShaderNodeUVMap" and upstream.name.startswith(uv_node_name):
+        upstream.uv_map = uv_name
+        return True
+    uv = tree.nodes.new("ShaderNodeUVMap")
+    uv.name = uv.label = uv_node_name
+    uv.uv_map = uv_name
+    uv.location = (node.location.x - 400, node.location.y - 200)
+    if upstream is not None and upstream.bl_idname == "ShaderNodeMapping":
+        mp = tree.nodes.new("ShaderNodeMapping")
+        mp.name = mp.label = mapping_name
+        mp.vector_type = upstream.vector_type
+        for i, sock in enumerate(upstream.inputs):
+            if i == 0 or sock.is_linked or not hasattr(sock, "default_value"):
+                continue
+            mp.inputs[i].default_value = sock.default_value
+        mp.location = (node.location.x - 200, node.location.y - 200)
+        tree.links.new(uv.outputs["UV"], mp.inputs[0])
+        tree.links.new(mp.outputs[0], vec)
+    else:
+        tree.links.new(uv.outputs["UV"], vec)
+    return True
+
+
 def hide_game_mask(objects, log=print) -> int:
     """Hides the head's o_Mask quad (material m_Mask) through KKBP's Hidden parameter. The game never
     draws it; exports from before exporter 0.1.4 carry it, and Blender drew it as a dark plate over the
@@ -843,7 +951,11 @@ def apply(ch, bundle, tracks, frame_start, log, export_folder=None, toon_globals
     try:
         bake.apply_body_alpha_mask()
     except Exception as e:  # a look fix; never lose the character over it
-        log(f"body alpha mask not applied: {e}")
+        log(f"alpha masks not keyed to the top's state: {e}")
+    try:
+        bake.apply_alpha_mask_uv()
+    except Exception as e:  # a look fix; never lose the character over it
+        log(f"alpha mask UV set not applied: {e}")
     if export_folder is not None:
         try:
             from . import cloth

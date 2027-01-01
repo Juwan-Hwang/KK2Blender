@@ -32,7 +32,7 @@ def test_too_old_message(monkeypatch):
     monkeypatch.setattr(k, "version", lambda: "2026.11.25")
     with pytest.raises(k.KkbpTooOld) as e:
         k.require_version()
-    assert str(e.value).startswith("KK2Blender 0.1.27 needs KKBP v2026.12.21 or newer")
+    assert str(e.value).startswith("KK2Blender " + k.ADDON_VERSION + " needs KKBP v2026.12.21 or newer")
     monkeypatch.setattr(k, "version", lambda: "2026.12.21")
     k.require_version()
 

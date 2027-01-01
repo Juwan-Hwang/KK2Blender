@@ -46,7 +46,7 @@ def pillow_ready() -> bool:
 # `separate_clothing`, KKBP 2026.12.02) and its rest face on "Eye Default" (2026.12.11, see
 # character.hold_eyes_wide_open). Older KKBP isn't supported.
 MIN_VERSION = (2026, 12, 21)
-ADDON_VERSION = "0.1.27"
+ADDON_VERSION = "0.1.28"
 
 # Import Options KK2Blender needs: the deform armature is what the bake drives, so the plain FK armature
 # (no Rigify, no FBX export prep); clothing is separated per material so each piece can be shown and
