@@ -211,7 +211,11 @@ def test_particle_settings():
     assert [t[0] for t in stops] == [0.0, 0.5, 1.0]
     np.testing.assert_allclose(stops[1], [0.5, 0.5, 0.5, 0.5, 0.5])
     # Never emitting: nothing to make.
-    assert pm.particle_settings(info, 30.0, np.zeros(10, bool))["count"] <= 10
+    assert pm.particle_settings(info, 30.0, np.zeros(10, bool))["count"] == 0
+    assert s["drawn"] and s["render_mode"] == "billboard"
+    off = dict(info, renderer={"enabled": False, "render_mode": "stretch", "blend": "add"})
+    t = pm.particle_settings(off, 30.0, emitting)
+    assert not t["drawn"] and t["render_mode"] == "stretch" and t["count"] == s["count"]
 
 
 def test_fog_volume():

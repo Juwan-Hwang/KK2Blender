@@ -309,6 +309,195 @@ def simulate(chain: Chain, anchors: dict[int, np.ndarray], object_position: np.n
     return out, A
 
 
+BATCH_FLOATS = 24_000_000  # (particles x frames x 16) per simulate_batch group: ~190 MB of animated matrices
+
+
+def simulate_batch(items: list) -> list:
+    """simulate() for many chains at once: items are (chain, anchors, object_position, colliders), the
+    result one (positions, animated matrices) per item, equal to simulate() on each (the chains are
+    independent; their particles are stacked so each frame's step runs once for all of them instead
+    of once per chain, which made a character's ~30-80 chains a Python loop of chains x frames x
+    depth). Long clips are split into groups that keep the stacked matrices under BATCH_FLOATS."""
+    out = [None] * len(items)
+    group, size = [], 0
+    for i, it in enumerate(items):
+        p = len(it[0].parent)
+        frames = next(iter(it[1].values())).shape[0] if it[1] else 0
+        cost = p * frames * 16
+        if group and size + cost > BATCH_FLOATS:
+            for j, r in zip(group, _simulate_stacked([items[j] for j in group])):
+                out[j] = r
+            group, size = [], 0
+        group.append(i)
+        size += cost
+    if group:
+        for j, r in zip(group, _simulate_stacked([items[j] for j in group])):
+            out[j] = r
+    return out
+
+
+def _simulate_stacked(items: list) -> list:
+    chains = [it[0] for it in items]
+    As = [animated(c, a) for c, a, _, _ in items]
+    F = As[0].shape[1]
+    sizes = np.array([A.shape[0] for A in As], dtype=np.int64)
+    off = np.concatenate([[0], np.cumsum(sizes)])
+    P = int(off[-1])
+    K = len(items)
+    if P == 0:
+        return [(np.zeros((F, 0, 3)), A) for A in As]
+    A = np.concatenate(As, axis=0)
+    chain_of = np.repeat(np.arange(K), sizes)
+    parent = np.concatenate([np.where(c.parent >= 0, c.parent + off[k], -1) for k, c in enumerate(chains)])
+    damping = np.concatenate([c.damping for c in chains])
+    elasticity = np.concatenate([c.elasticity for c in chains])
+    stiffness = np.concatenate([c.stiffness for c in chains])
+    inert = np.concatenate([c.inert for c in chains])
+    radius = np.concatenate([c.radius for c in chains])
+    local = np.concatenate([c.local for c in chains], axis=0)
+    depth = _depths(parent)
+    levels = [np.where(depth == d)[0] for d in range(1, int(depth.max()) + 1)]
+    child = parent >= 0
+    scale = np.linalg.norm(A[:, :, :3, 0], axis=-1)
+    # Per chain and frame: the force (gravity, DynamicBone's relative gravity, constant force) and the
+    # component's own motion (what inertia carries over).
+    forces = np.zeros((K, F, 3))
+    moves = np.zeros((K, F, 3))
+    for k, (c, _, obj_pos, _) in enumerate(items):
+        g = np.asarray(c.gravity, dtype=np.float64)
+        gn = float(np.linalg.norm(g))
+        roots = np.where(c.parent < 0)[0]
+        force = np.broadcast_to(g, (F, 3)).copy()
+        if c.relative_gravity and gn > 0 and len(roots):
+            Ak = As[k]
+            lg = np.linalg.inv(Ak[roots[0], 0, :3, :3]) @ g
+            rf = np.einsum("fij,j->fi", Ak[roots[0], :, :3, :3], lg)
+            fdir = g / gn
+            force = g[None, :] - fdir[None, :] * np.maximum(rf @ fdir, 0.0)[:, None]
+        forces[k] = force + np.asarray(c.force, dtype=np.float64)[None, :]
+        op = np.asarray(obj_pos, dtype=np.float64)
+        moves[k, 1:] = op[1:] - op[:-1]
+    cols = [(k, it[3]) for k, it in enumerate(items) if it[3]]
+    pos = A[:, 0, :3, 3].copy()
+    prev = pos.copy()
+    res = np.zeros((F, P, 3))
+    res[0] = pos
+    child3 = child[:, None]
+    keep = (1.0 - damping)[:, None]
+    for t in range(1, F):
+        rmove = moves[chain_of, t] * inert[:, None]
+        v = pos - prev
+        new_prev = np.where(child3, pos + rmove, pos)
+        stepped = pos + v * keep + forces[chain_of, t] + rmove
+        pos = np.where(child3, stepped, A[:, t, :3, 3])
+        prev = np.where(child3, new_prev, pos)
+        for idx in levels:
+            p0 = parent[idx]
+            rest_len = np.linalg.norm(A[p0, t, :3, 3] - A[idx, t, :3, 3], axis=1)
+            target = np.einsum("pij,pj->pi", A[p0, t, :3, :3], local[idx, :3, 3]) + pos[p0]
+            q = pos[idx]
+            q = q + (target - q) * elasticity[idx, None]
+            stiff = stiffness[idx]
+            d = target - q
+            dl = np.linalg.norm(d, axis=1)
+            maxlen = rest_len * (1.0 - stiff) * 2.0
+            over = (stiff > 0) & (dl > maxlen) & (dl > 1e-12)
+            q[over] += d[over] * ((dl[over] - maxlen[over]) / dl[over])[:, None]
+            if cols:
+                ck = chain_of[idx]
+                rad = radius[idx] * scale[idx, t]
+                for k, cl in cols:
+                    m = ck == k
+                    if m.any():
+                        q[m] = _collide(q[m], rad[m], cl, t)
+            dd = pos[p0] - q
+            ln = np.linalg.norm(dd, axis=1)
+            ok = ln > 1e-12
+            q[ok] += dd[ok] * ((ln[ok] - rest_len[ok]) / ln[ok])[:, None]
+            pos[idx] = q
+        res[t] = pos
+    result = []
+    for k, c in enumerate(chains):
+        o = res[:, off[k]:off[k + 1]].copy()
+        if c.weight < 1.0:
+            anim = np.transpose(As[k][:, :, :3, 3], (1, 0, 2))
+            o = anim + (o - anim) * c.weight
+        result.append((o, As[k]))
+    return result
+
+
+# ---- Prop skin follow (props' dynamic bones) ------------------------------------------------------
+
+def bone_motion(rel: np.ndarray, samples: np.ndarray) -> np.ndarray:
+    """(F, 4, 4) matrices of one bone -> (S, 4, 4) rigid motions from the first sample to each sample."""
+    m = rel[samples]
+    return m @ np.linalg.inv(m[0])
+
+
+def fit_two_bone(X: np.ndarray, G: np.ndarray, dist: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Which bones carry each vertex of a skinned prop, learnt from its recorded motion (the export
+    has the prop's baked vertices and bones per frame, not its skin weights).
+
+    X: (S, N, 3) vertex positions at S sample frames; G: (J, S, 4, 4) each candidate bone's rigid
+    motion from the first sample (candidate 0 should be the identity: the prop itself). dist: (J, N)
+    vertex-to-bone distances, a tie-break for bones whose recorded motion can't tell them apart.
+    Returns (bones (N, 2), weight of the first (N,)): X[s] ~ w G[b0,s] X[0] + (1 - w) G[b1,s] X[0].
+    """
+    S, N = X.shape[0], X.shape[1]
+    J = G.shape[0]
+    x0 = np.concatenate([X[0], np.ones((N, 1))], axis=1)
+    resid = np.empty((J, N))
+    for j in range(J):
+        pred = np.einsum("sij,nj->sni", G[j, :, :3, :], x0)
+        resid[j] = ((pred - X) ** 2).sum(axis=2).mean(axis=0)
+    score = resid.copy()
+    if dist is not None:
+        top = max(float(score.max()), 1e-12)
+        score = score + 1e-6 * top * dist / max(float(dist.max()), 1e-12) + 1e-12 * dist
+    order = np.argsort(score, axis=0, kind="stable")
+    if J == 1:
+        return np.zeros((N, 2), dtype=np.int64), np.ones(N)
+    # The best blend of two among the few best single bones (a vertex between two bones fits neither
+    # alone; its best single fit can even be the prop itself).
+    top = order[:min(4, J)].T  # (N, K)
+    best_r = np.full(N, np.inf)
+    b = np.stack([top[:, 0], top[:, 1]], axis=1)
+    w = np.ones(N)
+    preds = [np.einsum("nsij,nj->sni", G[top[:, k]][:, :, :3, :], x0) for k in range(top.shape[1])]
+    for i in range(top.shape[1]):
+        for k in range(i + 1, top.shape[1]):
+            d = preds[i] - preds[k]
+            den = (d * d).sum(axis=(0, 2))
+            num = ((X - preds[k]) * d).sum(axis=(0, 2))
+            wi = np.where(den > 1e-12, np.clip(num / np.maximum(den, 1e-12), 0.0, 1.0), 1.0)
+            r = ((wi[None, :, None] * preds[i] + (1 - wi[None, :, None]) * preds[k] - X) ** 2).sum(axis=2).mean(axis=0)
+            # Tie-break as for single bones: the pair of the better-ranked (nearer) bones wins.
+            r = r + 1e-9 * (score[top[:, i], np.arange(N)] + score[top[:, k], np.arange(N)]) + 1e-15 * (i + k)
+            better = r < best_r
+            best_r = np.where(better, r, best_r)
+            b[better, 0], b[better, 1] = top[better, i], top[better, k]
+            w = np.where(better, wi, w)
+    return b.astype(np.int64), w
+
+
+def follow_bones(X: np.ndarray, X0: np.ndarray, deltas: dict, bones: np.ndarray, weight: np.ndarray) -> np.ndarray:
+    """Moves recorded vertices X (n, N, 3) the way their bones' simulation differs from the recording:
+    X + sum_j w_j (S_j - R_j) R_j(ref)^-1 X0, with X0 (N, 3) the vertices at the reference frame the
+    weights were fitted from and deltas {candidate: (n, 4, 4) (simulated - recorded pose) times the
+    inverse recorded pose at the reference frame}. Exact linear blend skinning when the recording is,
+    and whatever else the recording holds (its own deformation) is kept. Candidates without a delta
+    stay as recorded."""
+    out = X.astype(np.float64, copy=True)
+    x0 = np.concatenate([X0, np.ones((len(X0), 1))], axis=1)
+    for j, D in deltas.items():
+        for slot, w in ((0, weight), (1, 1.0 - weight)):
+            m = bones[:, slot] == j
+            if not m.any():
+                continue
+            out[:, m] += np.einsum("fij,nj->fni", D[:, :3, :], x0[m]) * w[m][None, :, None]
+    return out
+
+
 def solved_matrices(chain: Chain, positions: np.ndarray, A: np.ndarray) -> np.ndarray:
     """(P, F, 4, 4) world matrices as DynamicBone applies them: each transform with one child turns
     so its rest direction to that child points at the child's simulated position, then the child is
@@ -397,7 +586,8 @@ def gradient_stops(g: dict | None) -> list[tuple]:
 
 def particle_settings(info: dict, fps: float, emitting: np.ndarray, frame_start: int = 1) -> dict:
     """Blender particle settings for one exported particle system. `emitting` is the per-frame flag
-    of its emitter channel; emission runs from the first to the last emitting frame."""
+    of its emitter channel; emission runs from the first to the last emitting frame (count 0 when it
+    never emits). "drawn" is False when the game's renderer for it is off."""
     emitting = np.asarray(emitting, dtype=bool)
     on = np.where(emitting)[0]
     first = int(on[0]) if len(on) else 0
@@ -412,6 +602,9 @@ def particle_settings(info: dict, fps: float, emitting: np.ndarray, frame_start:
     alive_cap = int(info.get("max_particles", 1000) or 1000)
     # Never more alive at once than the game allowed.
     count = int(min(count, alive_cap * max(1.0, seconds / life)))
+    if not len(on):
+        count = 0  # never emitting in the recording: nothing was made in the game either
+    renderer = info.get("renderer") or {}
     shape = info.get("shape") or {}
     smin, smax = curve_range(info.get("start_size"), 1.0)
     speed = curve_value(info.get("start_speed"), 5.0)
@@ -437,7 +630,10 @@ def particle_settings(info: dict, fps: float, emitting: np.ndarray, frame_start:
         "shape_box": [float(x) for x in (shape.get("box") or [1, 1, 1])],
         "color": color_value(info.get("start_color")),
         "color_over_life": gradient_stops(info.get("color_over_lifetime")),
-        "additive": ((info.get("renderer") or {}).get("blend") == "add"),
+        "additive": renderer.get("blend") == "add",
+        # Unity draws nothing for a system whose ParticleSystemRenderer is off (state when exported).
+        "drawn": bool(renderer.get("enabled", True)),
+        "render_mode": str(renderer.get("render_mode") or "billboard"),
         "loop": bool(info.get("loop", True)),
     }
 

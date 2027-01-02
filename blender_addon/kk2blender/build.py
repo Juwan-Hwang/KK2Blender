@@ -19,6 +19,7 @@ class Extras:
 
     simulate_cloth: bool = False      # Blender Cloth instead of the Unity cloth cache (experimental)
     simulate_bones: bool = False      # spring-bone simulation of the dynamic bone chains (experimental)
+    simulate_item_bones: bool = False  # the same for props' dynamic bones, moving their baked skin (experimental)
     particles: bool = False           # approximate particle systems for Studio's effects (experimental)
     subdivision: bool = False
     subdivision_levels: int = 1
@@ -30,7 +31,7 @@ class Extras:
     subtitle_font: bool = False       # Text Plugin subtitles with a Blender font instead of the export's pictures
 
     def any(self) -> bool:
-        return any((self.simulate_cloth, self.simulate_bones, self.particles, self.subdivision, self.motion_blur,
+        return any((self.simulate_cloth, self.simulate_bones, self.simulate_item_bones, self.particles, self.subdivision, self.motion_blur,
                     self.volumetric_fog))
 
 
@@ -258,6 +259,16 @@ def import_scene(path, lighting_preset="studio", render_preset="final", import_c
             report.info("sound: FFmpeg output set to MP4 with AAC audio (set Media Type to Video to render a film with it)")
     except Exception as e:
         report.warn(f"sound not added: {e}")
+    if extras.simulate_item_bones:
+        try:
+            from . import physics
+            props = physics.items_with_chains(folder)
+            if not props:
+                report.info("prop bone physics: the export has no dynamic bone settings for props")
+            for item in props:
+                physics.bake_item_bone_physics(item, log=report.info)
+        except Exception as e:  # experimental; the recorded props stay
+            report.warn(f"prop bone physics not simulated: {e}")
     if extras.particles:
         try:
             from . import particles

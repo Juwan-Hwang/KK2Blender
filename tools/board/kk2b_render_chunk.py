@@ -1,8 +1,9 @@
-"""Chunk pipeline: phase import|unity|blender, each a fresh process.
+"""Chunk pipeline: phase import|sim|unity|blender, each a fresh process.
 
-usage: venv52/bin/python kk2b_render_chunk.py -- <export_dir> <out_dir> phase import|unity|blender [res 1080] [frames all|A-B] [audio 0|1]
+usage: venv52/bin/python kk2b_render_chunk.py -- <export_dir> <out_dir> phase import|sim|unity|blender [res 1080] [frames all|A-B] [audio 0|1]
        [audio_wav <wav>] [refresh_look 0|1] [vignette 0|1] [exposure <stops>] [lighting <preset>] [text_font 0|1]
        [max_frame N] [grading_off 0|1] [frames_dir <dir>] [video <mp4>] [encode 0|1] [samples N] [engine eevee|cycles]
+       [sim all|cloth,bones,item_bones,particles] [blend <file>]
 audio_wav: the chunk's own slice of the whole timeline's sound (tools/audio_mix.py) instead of the
 chunk scene's strips (which can't know sounds that started before the chunk). refresh_look: bring a
 blend imported by an older add-on to the installed add-on's real lights (build.refresh_lights, 0.1.19)
@@ -20,6 +21,12 @@ encode (kk2b-rerender splices its frames into an existing chunk). samples / engi
 char_cache <dir>: (import) keep each character's KKBP import in <dir> and append it from there on the next
 import of the same export (build.import_scene character_cache, add-on 0.1.26+): a chunked render
 imports the export once per chunk, and KKBP was ~95% of that import.
+sim <list>: (phase sim) the Blender simulations to switch on, comma separated from cloth, bones (characters'
+dynamic bones), item_bones (props' dynamic bones), particles, or "all": loads <out_dir>/scene.blend, sets
+them up for every character / prop, bakes cloth and particles once over the whole frame range (frames
+A-B, default the scene's) and saves <out_dir>/sim.blend, so every chunk rendered from it plays the same
+simulation instead of starting it again; prints SIM_* seconds per stage. blend <file>: (unity/blender
+phases) render this blend instead of <out_dir>/scene.blend (e.g. sim.blend).
 import: build scene from export, save <out_dir>/scene.blend, exit (frees import transients).
 unity/blender: load scene.blend, render frames to <out_dir>/<mode>/frames, encode video.mp4.
 User parameters unchanged: full length, 1080p, subdivision 1, blender mode all extras on.
@@ -49,6 +56,11 @@ patch_video = opt.get("patch_video")
 samples = int(opt["samples"]) if "samples" in opt else None
 engine = opt.get("engine")
 char_cache = opt.get("char_cache")
+sim = opt.get("sim", "")
+blend_in = opt.get("blend")
+SIMS = ("cloth", "bones", "item_bones", "particles")
+sims = set(SIMS) if sim == "all" else {x for x in sim.split(",") if x}
+assert sims <= set(SIMS), f"sim wants some of {SIMS} or all"
 if lighting_preset or exposure is not None:
     refresh_look = True
 os.environ.setdefault("KK2BLENDER_FONTS", "/var/lib/kk2b-render/fonts")
@@ -207,11 +219,67 @@ try:
         print("SAVE_SECONDS", round(time.time() - t, 1),
               "BLEND_MB", round((out / "scene.blend").stat().st_size / 1048576, 1), flush=True)
         say("imported")
+    elif phase == "sim":
+        say("loading blend for sim")
+        t = time.time()
+        bpy.ops.wm.open_mainfile(filepath=str(out / "scene.blend"))
+        print("LOAD_SECONDS", round(time.time() - t, 1), flush=True)
+        sc = bpy.context.scene
+        if frames != "all":
+            rs = frame_ranges(sc)
+            sc.frame_start, sc.frame_end = rs[0][0], rs[-1][1]
+        if max_frame is not None:
+            sc.frame_end = min(sc.frame_end, max_frame)
+        print("SIM_RANGE", sc.frame_start, sc.frame_end, "SIMS", sorted(sims), flush=True)
+        arms = [o for o in bpy.data.objects if o.type == "ARMATURE" and "kk2b_character" in o.keys()]
+        lines = []
+        if "cloth" in sims:
+            t = time.time()
+            objs = []
+            for arm in arms:
+                try:
+                    physics.use_blender_cloth(arm, log=lines.append)
+                    objs += [o for o, _, _ in physics.cloth_objects(arm) if o.modifiers.get(physics.SIM_MODIFIER)]
+                except Exception as e:
+                    print("cloth fail", arm.name, e, flush=True)
+            print("SIM_CLOTH_SETUP_SECONDS", round(time.time() - t, 1), "cloth objects", len(objs), flush=True)
+        if "bones" in sims:
+            t = time.time()
+            nb = 0
+            for arm in arms:
+                try:
+                    nb += physics.bake_bone_physics(arm, frame_start=1, log=lines.append)
+                except Exception as e:
+                    print("bone fail", arm.name, e, flush=True)
+            print("SIM_BONES_SECONDS", round(time.time() - t, 1), "chains", nb, flush=True)
+        if "item_bones" in sims:
+            t = time.time()
+            ni = 0
+            props = physics.items_with_chains()
+            for item in props:
+                try:
+                    ni += physics.bake_item_bone_physics(item, log=lines.append)
+                except Exception as e:
+                    print("prop bone fail", item.name, e, flush=True)
+            print("SIM_ITEM_BONES_SECONDS", round(time.time() - t, 1), "props", len(props), "chains", ni, flush=True)
+        if "particles" in sims:
+            from bl_ext.user_default.kk2blender import particles, scenefile
+            t = time.time()
+            made = particles.build(scenefile.open_folder(str(exp / "scene.json")), 1, lines.append)
+            print("SIM_PARTICLES_BUILD_SECONDS", round(time.time() - t, 1), "emitters", len(made), flush=True)
+        if sims & {"cloth", "particles"}:
+            print("SIM_BAKE_SECONDS", round(physics.bake_caches(), 1), "(cloth + particles, one pass)", flush=True)
+        for line in lines:
+            print("SIMLOG", line, flush=True)
+        t = time.time()
+        bpy.ops.wm.save_as_mainfile(filepath=str(out / "sim.blend"), compress=True)
+        print("SAVE_SECONDS", round(time.time() - t, 1), flush=True)
+        say("simulated")
     else:
         mode = phase
         say(f"loading blend for {mode}")
         t = time.time()
-        bpy.ops.wm.open_mainfile(filepath=str(out / "scene.blend"))
+        bpy.ops.wm.open_mainfile(filepath=str(Path(blend_in) if blend_in else out / "scene.blend"))
         print("LOAD_SECONDS", round(time.time() - t, 1), flush=True)
         # MapUV black-frame fix: UV Z component must be 1 (Blender 5.x manual);
         # plugin builds CombineXYZ with Z=0 -> LUT grading outputs pure black.

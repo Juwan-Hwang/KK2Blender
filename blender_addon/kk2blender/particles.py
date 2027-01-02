@@ -106,6 +106,12 @@ def _sprite(name: str, s: dict, texture: Path | None):
         links.new(emit.outputs[0], mix.inputs[2])
     links.new(mix.outputs[0], out.inputs["Surface"])
     mesh.materials.append(mat)
+    # Unity's particle renderers draw no shadow (KK's effect materials are unlit); in EEVEE every
+    # transparent sprite casting one also made the shadow maps, redrawn each sample, far busier.
+    if hasattr(obj, "visible_shadow"):
+        obj.visible_shadow = False
+    if hasattr(mat, "use_transparent_shadow"):
+        mat.use_transparent_shadow = False
     return obj
 
 
@@ -144,6 +150,7 @@ def build(folder, frame_start: int, log=print) -> list:
         scene.collection.children.link(coll)
     made = []
     fps = float(folder.fps)
+    hidden = idle = 0
     for channel, meta in info.items():
         if not meta or channel not in tracks:
             continue
@@ -152,6 +159,14 @@ def build(folder, frame_start: int, log=print) -> list:
         emitting = np.nan_to_num(data[:, 12]) > 0.5
         shown = np.nan_to_num(data[:, 14]) > 0.5
         s = physics_math.particle_settings(meta, fps, emitting & shown, frame_start)
+        # Nothing to draw: the game's renderer is off, or the system never emits in the recording
+        # (an emitter of those would only add a burst at the first frame the game never showed).
+        if not s["drawn"]:
+            hidden += 1
+            continue
+        if s["count"] <= 0:
+            idle += 1
+            continue
         name = f"KK2B particles {meta.get('name', channel)}"
         obj = bpy.data.objects.new(name, _emitter_mesh(name, s))
         obj[SOURCE] = channel
@@ -173,6 +188,11 @@ def build(folder, frame_start: int, log=print) -> list:
         ps.particle_size = max(float(s["particle_size"]), 1e-4)
         ps.size_random = float(s["size_random"])
         ps.effector_weights.gravity = float(s["gravity"])
+        # The cache must cover the whole clip: Blender's default (frames 1-250) stops the particles
+        # after 250 frames, and a bake (physics.bake_caches) only covers the cache's range.
+        pc = mod.particle_system.point_cache
+        pc.frame_start = int(frame_start)
+        pc.frame_end = int(frame_start + len(rows) - 1)
         ps.render_type = "OBJECT"
         texfile = meta.get("texture_file")
         sprite = _sprite(f"{name} sprite", s, (folder.path / texfile) if texfile else None)
@@ -184,11 +204,28 @@ def build(folder, frame_start: int, log=print) -> list:
             pass
         ps.instance_object = sprite
         ps.use_rotation_instance = True
+        _face_camera(sprite, scene.camera, s["render_mode"])
         obj.show_instancer_for_render = False
         made.append(obj)
+    if hidden or idle:
+        log(f"particles: skipped {hidden} system(s) the game doesn't draw (renderer off) and {idle} that "
+            "never emit in the recording")
     if made:
         log(f"particles: {len(made)} emitter(s) built (experimental approximation)")
     return made
+
+
+def _face_camera(sprite, camera, render_mode: str) -> None:
+    """Unity's particles are billboards facing the camera (render mode billboard, and near enough for
+    stretch / vertical); the instanced quad faces +Z, so without this they lay flat and showed as thin
+    streaks from a low camera. Each instance takes the sprite's rotation (use_rotation_instance), so the
+    sprite copies the scene camera's rotation (the camera looks down its -Z, the quad faces its +Z).
+    Horizontal billboards stay flat, facing up."""
+    if camera is None or render_mode == "horizontalbillboard":
+        return
+    con = sprite.constraints.new("COPY_ROTATION")
+    con.name = "KK2B face camera"
+    con.target = camera
 
 
 def emitters() -> list:

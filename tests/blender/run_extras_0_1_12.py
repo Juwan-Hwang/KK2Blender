@@ -52,7 +52,7 @@ def rows(m):
 FRAMES = 6
 
 
-def scene_folder(tmp: Path, fog=True, particle_system=True):
+def scene_folder(tmp: Path, fog=True, particle_system=True, undrawn=False):
     """An export without characters: camera, an item, Studio fog (per-frame), one particle system."""
     tr = tmp / "tracks"
     tr.mkdir(parents=True)
@@ -74,6 +74,13 @@ def scene_folder(tmp: Path, fog=True, particle_system=True):
             "shape": {"enabled": True, "type": "sphere", "radius": 0.2},
             "color_over_lifetime": {"mode": "gradient", "gradient": {"colors": [[0, 1, 1, 1], [1, 1, 0, 0]], "alphas": [[0, 1], [1, 0]]}},
             "renderer": {"blend": "add"}, "texture_file": None}}
+        if undrawn:  # 0.1.29: one system the game doesn't draw (renderer off), one that never emits
+            base = header["particles"]["particles:item:5:fx"]
+            idle = [list(rows(translate(0, 1, 0))) + [0.0, 0.0, 1.0] for f in range(FRAMES)]
+            chans.append(("particles:item:5:off", "emitter", 0, np.array(em), False))
+            chans.append(("particles:item:5:idle", "emitter", 0, np.array(idle), False))
+            header["particles"]["particles:item:5:off"] = dict(base, name="off", renderer={"enabled": False, "blend": "add"})
+            header["particles"]["particles:item:5:idle"] = dict(base, name="idle")
     write_k2t(tr / "scene.k2t", FRAMES, chans, header)
     write_k2t(tr / "time.k2t", FRAMES, [("time", "seconds", 0, np.arange(FRAMES)[:, None] / 30.0, False)])
     (tmp / "props").mkdir()
@@ -184,6 +191,37 @@ def test_particles_option_and_switch():
     from kk2blender import scenefile
     particles.build(scenefile.open_folder(tmp), 1)
     assert len(particles.emitters()) == 1
+
+
+def test_particles_skip_undrawn_and_face_camera():
+    """0.1.29: systems the game doesn't draw (renderer off) or that never emit make no emitter, and the
+    instanced sprites face the scene camera (Unity billboards) instead of lying flat."""
+    tmp = Path(tempfile.mkdtemp())
+    scene_folder(tmp, undrawn=True)
+    reset()
+    log = []
+    build.import_scene(tmp, "soft", "preview", import_characters=False)
+    from kk2blender import scenefile
+    made = particles.build(scenefile.open_folder(tmp), 1, log.append)
+    assert [o[particles.SOURCE] for o in made] == ["particles:item:5:fx"], [o[particles.SOURCE] for o in made]
+    assert any("skipped 1 system(s) the game doesn't draw" in m and "1 that never emit" in m for m in log), log
+    sc = bpy.context.scene
+    assert sc.camera is not None
+    sprite = made[0].modifiers[particles.MODIFIER].particle_system.settings.instance_object
+    con = sprite.constraints.get("KK2B face camera")
+    assert con is not None and con.type == "COPY_ROTATION" and con.target == sc.camera
+    sc.frame_set(1)
+    sc.frame_set(4)
+    dg = bpy.context.evaluated_depsgraph_get()
+    cam_r = sc.camera.evaluated_get(dg).matrix_world.to_3x3().normalized()
+    # (copy while iterating: the instances are gone once the iterator moves on)
+    mats = [i.matrix_world.copy() for i in dg.object_instances
+            if i.is_instance and i.instance_object.original == sprite]
+    assert mats, "no particle instances at frame 4"
+    for m in mats[:5]:
+        r = m.to_3x3().normalized()
+        # the quad's normal (+Z) points back along the camera's view axis (the camera's +Z)
+        assert (r.col[2] - cam_r.col[2]).length < 1e-3, (tuple(r.col[2]), tuple(cam_r.col[2]))
 
 
 def test_subdivision_goes_after_deformers_and_before_outlines():

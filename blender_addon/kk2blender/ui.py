@@ -52,6 +52,9 @@ class KK2B_OT_import_all(bpy.types.Operator, ImportHelper):
     simulate_bones: BoolProperty(name="Simulate bone physics in Blender (experimental)", default=False,
                                  description="Spring-bone simulation of hair, skirt and other dynamic bone chains "
                                              "instead of the recorded keys; switchable back from the panel")
+    simulate_item_bones: BoolProperty(name="Simulate prop bone physics in Blender (experimental)", default=False,
+                                      description="Spring-bone simulation of props' dynamic bones, moving their "
+                                                  "baked vertices; switchable back from the panel")
     particles: BoolProperty(name="Particle effects (experimental)", default=False,
                             description="Approximate Blender particle systems for Studio's particle effects")
 
@@ -74,11 +77,13 @@ class KK2B_OT_import_all(bpy.types.Operator, ImportHelper):
         box.label(text="Experimental", icon="EXPERIMENTAL")
         box.prop(self, "simulate_cloth")
         box.prop(self, "simulate_bones")
+        box.prop(self, "simulate_item_bones")
         box.prop(self, "particles")
 
     def execute(self, context):
         try:
             extras = build.Extras(simulate_cloth=self.simulate_cloth, simulate_bones=self.simulate_bones,
+                                  simulate_item_bones=self.simulate_item_bones,
                                   particles=self.particles, subdivision=self.subdivision,
                                   subdivision_levels=self.subdivision_levels, motion_blur=self.motion_blur,
                                   shutter=self.shutter, volumetric_fog=self.volumetric_fog,
@@ -321,6 +326,49 @@ class KK2B_OT_bone_physics_mode(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def active_item(context):
+    """The prop (its item empty) the active object belongs to."""
+    o = context.active_object
+    while o is not None:
+        if o.type == "EMPTY" and o.get("kk2b_key") is not None:
+            return o
+        o = o.parent
+    return None
+
+
+class KK2B_OT_item_bone_physics(bpy.types.Operator):
+    """Simulate the active prop's dynamic bones in Blender (from the export's chain settings and
+    recorded motion), or switch its chains between the recording and the simulation"""
+
+    bl_idname = "kk2b.item_bone_physics"
+    bl_label = "Prop Bone Physics"
+    bl_options = {"REGISTER", "UNDO"}
+
+    action: EnumProperty(name="Action", items=[("simulate", "Simulate", ""), ("recorded", "Recorded", ""),
+                                               ("blender", "Blender simulation", "")])
+    component: StringProperty(name="Chain", default="", description="One chain, or empty for all")
+
+    def execute(self, context):
+        from . import physics
+        item = active_item(context)
+        if item is None:
+            self.report({"WARNING"}, "Select an imported prop")
+            return {"CANCELLED"}
+        lines = []
+        comps = [self.component] if self.component else None
+        try:
+            if self.action == "simulate":
+                n = physics.bake_item_bone_physics(item, comps, log=lines.append)
+            else:
+                n = physics.set_item_bone_physics_mode(item, self.action, comps, log=lines.append)
+        except Exception as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        for line in lines[-3:]:
+            self.report({"INFO"}, line)
+        return {"FINISHED"} if n else {"CANCELLED"}
+
+
 class KK2B_OT_particles(bpy.types.Operator):
     """Build Studio's particle effects as approximate Blender particle systems, or show or hide them"""
 
@@ -467,6 +515,22 @@ class KK2B_PT_physics(bpy.types.Panel):
                 op = row.operator(KK2B_OT_bone_physics_mode.bl_idname, text="Sim")
                 op.mode, op.component = "blender", key
         col.separator()
+        item = active_item(context)
+        col.label(text=f"Prop bone physics: {item.name}" if item else "Prop bone physics (select a prop)")
+        if item is not None:
+            row = col.row(align=True)
+            row.operator(KK2B_OT_item_bone_physics.bl_idname, text="Recorded").action = "recorded"
+            row.operator(KK2B_OT_item_bone_physics.bl_idname, text="Blender").action = "blender"
+            row.operator(KK2B_OT_item_bone_physics.bl_idname, text="Simulate", icon="PHYSICS").action = "simulate"
+            for key, rec in list(physics.item_chain_state(item).items())[:24]:
+                row = col.row(align=True)
+                row.label(text=key.split(":dynbone:", 1)[-1].split("/")[-1] or key,
+                          icon="CHECKBOX_HLT" if rec.get("mode") == "blender" else "CHECKBOX_DEHLT")
+                op = row.operator(KK2B_OT_item_bone_physics.bl_idname, text="Rec.")
+                op.action, op.component = "recorded", key
+                op = row.operator(KK2B_OT_item_bone_physics.bl_idname, text="Sim")
+                op.action, op.component = "blender", key
+        col.separator()
         col.label(text="Particle effects")
         row = col.row(align=True)
         row.operator(KK2B_OT_particles.bl_idname, text="Build").action = "build"
@@ -479,7 +543,7 @@ def menu_import(self, context):
 
 
 CLASSES = (KK2B_OT_import_all, KK2B_OT_apply_lighting, KK2B_OT_apply_render, KK2B_OT_render_frames, KK2B_OT_cloth_mode, KK2B_OT_bake_cloth,
-           KK2B_OT_bone_physics_bake, KK2B_OT_bone_physics_mode, KK2B_OT_particles, KK2B_OT_subdivision,
+           KK2B_OT_bone_physics_bake, KK2B_OT_bone_physics_mode, KK2B_OT_item_bone_physics, KK2B_OT_particles, KK2B_OT_subdivision,
            KK2B_OT_motion_blur, KK2B_OT_volumetric_fog, KK2B_PT_panel, KK2B_PT_enhancements, KK2B_PT_physics)
 
 

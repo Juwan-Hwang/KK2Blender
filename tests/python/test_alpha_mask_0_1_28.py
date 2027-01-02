@@ -60,5 +60,6 @@ def test_addon_version():
     import tomllib
     from pathlib import Path
     pkg = Path(item_state.__file__).parent
-    assert tomllib.loads((pkg / "blender_manifest.toml").read_text(encoding="utf-8"))["version"] == "0.1.28"
-    assert re.search(r'^ADDON_VERSION = "0\.1\.28"$', (pkg / "kkbp_link.py").read_text(encoding="utf-8"), re.M)
+    v = tomllib.loads((pkg / "blender_manifest.toml").read_text(encoding="utf-8"))["version"]
+    assert tuple(map(int, v.split("."))) >= (0, 1, 28)
+    assert re.search(r'^ADDON_VERSION = "%s"$' % re.escape(v), (pkg / "kkbp_link.py").read_text(encoding="utf-8"), re.M)

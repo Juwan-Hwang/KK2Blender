@@ -9,6 +9,9 @@
 #   --export-text  draw Text Plugin subtitles with the export's own pictures (default: a Blender font, as
 #                Studio plugin 0.1.11-0.1.12's pictures can miss letters)
 #   --reimport   import the export again even when a scene.blend for it exists
+#   --sim LIST   experimental Blender simulations instead of the recorded game result: all, or some of
+#                cloth,bones,item_bones,particles (comma separated). They are set up and baked once over
+#                frames 1-900 into sim.blend, which is then rendered; output <export>_try30s_sim.mp4
 #
 # What it does: imports the export with the installed add-on when there is no scene.blend for it yet
 # (else brings the existing blend to the installed add-on's lights and look), mixes the first 30 s of
@@ -29,7 +32,7 @@ export HOME=$ROOT TMPDIR=/opt/m/kk2b/tmp KK2BLENDER_FONTS=$ROOT/fonts
 
 die() { echo "kk2b-try30: $*" >&2; exit 2; }
 
-target=newest dry=0 res=1080 text_font=1 reimport=0
+target=newest dry=0 res=1080 text_font=1 reimport=0 sim=
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) dry=1 ;;
@@ -37,6 +40,7 @@ while [ $# -gt 0 ]; do
     --export-text) text_font=0 ;;
     --text-font) text_font=1 ;;
     --reimport) reimport=1 ;;
+    --sim) shift; sim=${1:-}; [[ "$sim" =~ ^(all|((cloth|bones|item_bones|particles),?)+)$ ]] || die "--sim wants all or cloth,bones,item_bones,particles" ;;
     --frames|--frame*|--end|--max*) die "the frame range is fixed at 1-$MAX_FRAME" ;;
     -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
     -*) die "unknown option $1 (see --help)" ;;
@@ -62,6 +66,7 @@ name=$(basename "$exp")
 out=$WORK/out_$name
 blend=$out/scene.blend
 dest=$RENDERS/${name}_try30s.mp4
+[ -n "$sim" ] && dest=$RENDERS/${name}_try30s_sim.mp4
 wav=$out/try30_audio.wav
 
 fps=$($PY -c "import json,sys; s=json.load(open(sys.argv[1])); print(int(s['bake']['fps']))" "$exp/scene.json" 2>/dev/null || echo 30)
@@ -97,12 +102,18 @@ echo "LLM         seppia-serve $(systemctl is-active seppia-serve) (stopped duri
 cmd_import="$PY $CHUNK -- $exp $out phase import"
 opts="phase unity res $res frames 1-$last max_frame $MAX_FRAME audio 1 audio_wav $wav text_font $text_font"
 [ "$step" = refresh ] && opts="$opts refresh_look 1"
+cmd_sim=
+if [ -n "$sim" ]; then
+  cmd_sim="$PY $CHUNK -- $exp $out phase sim sim ${sim%,} frames 1-$last max_frame $MAX_FRAME"
+  opts="$opts blend $out/sim.blend"
+fi
 cmd_render="$PY $CHUNK -- $exp $out $opts"
 cmd_audio="$PY $AUDIO_MIX $exp $wav 0 $last"
 if [ $dry = 1 ]; then
   echo "--- dry run: would run"
   echo "systemctl stop seppia-serve"
   [ "$step" = import ] && echo "$cmd_import"
+  [ -n "$cmd_sim" ] && echo "$cmd_sim"
   echo "$cmd_audio"
   echo "rm -rf $out/unity/frames"
   echo "$cmd_render"
@@ -125,6 +136,11 @@ set -o pipefail
 if [ "$step" = import ]; then
   echo "== importing (takes a while)"
   $cmd_import >>"$log" 2>&1 || die "import failed, see $log"
+fi
+if [ -n "$cmd_sim" ]; then
+  echo "== Blender simulation ($sim), baked once over frames 1-$last"
+  $cmd_sim >>"$log" 2>&1 || die "simulation failed, see $log"
+  grep -a "^SIM_" "$log" | tail -8
 fi
 echo "== sound"
 $cmd_audio >>"$log" 2>&1 || { echo "sound not mixed (rendering without it), see $log"; rm -f "$wav"; }
