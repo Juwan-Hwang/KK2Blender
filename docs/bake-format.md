@@ -162,7 +162,11 @@ free), `stretching_stiffness`, `bending_stiffness`, `damping`, `friction`, `use_
 `sphere_colliders` (pairs `first`/`second`: transform, center, radius).
 
 `dynamic_bones` (character header: `dynbone:<component path>`; scene header:
-`item:<key>:dynbone:<path>`): `type` (DynamicBone, DynamicBone_Ver01, DynamicBone_Ver02),
+`item:<key>:dynbone:<path>`, used by the add-on's prop bone simulation from 0.1.29). Studio
+0.1.10-0.1.13 wrote this dictionary empty: the particles and weight are private fields, which the
+game's Mono refused to let the plugin read (FieldAccessException on `m_Particles`), and the first
+failure dropped every component; 0.1.14 reads them by reflection and leaves out (null) only a
+component that still can't be read. Entries: `type` (DynamicBone, DynamicBone_Ver01, DynamicBone_Ver02),
 `component`, `root`, `enabled`, `weight`, `gravity`, `force`, `end_length`, `end_offset`,
 `freeze_axis`, `pattern` (Ver02), `colliders` (transform, center, radius, height, direction, bound,
 enabled) and `particles` as the component resolved them (distribution curves applied): `transform`

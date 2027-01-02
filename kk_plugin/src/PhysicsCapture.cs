@@ -149,75 +149,105 @@ namespace KK2Blender
                 .Set("end_offset", t == null ? V(endOffset) : null);
         }
 
-        public static JsonObject DynamicBone(DynamicBone d, Func<Transform, string> name)
+        // DynamicBone and DynamicBone_Ver01 keep their particles (a private nested class) and weight in
+        // private fields, DynamicBone_Ver02 its particles and weight too. The reference assemblies are
+        // publicized, so direct access compiles but the game's Mono refuses it at run time
+        // (FieldAccessException "m_Particles is inaccessible"; Studio 0.1.10-0.1.13 exported no dynamic
+        // bone settings at all). Reflection is not subject to that check.
+        private const System.Reflection.BindingFlags AnyInstance =
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+
+        private static readonly Dictionary<string, System.Reflection.FieldInfo> fieldCache = new Dictionary<string, System.Reflection.FieldInfo>();
+
+        private static object Field(object o, string field)
+        {
+            if (o == null)
+            {
+                return null;
+            }
+            var type = o.GetType();
+            string key = type.FullName + "." + field;
+            System.Reflection.FieldInfo f;
+            if (!fieldCache.TryGetValue(key, out f))
+            {
+                for (var t = type; t != null && f == null; t = t.BaseType)
+                {
+                    f = t.GetField(field, AnyInstance);
+                }
+                fieldCache[key] = f;
+            }
+            return f != null ? f.GetValue(o) : null;
+        }
+
+        private static T Field<T>(object o, string field, T fallback)
+        {
+            var v = Field(o, field);
+            return v is T ? (T)v : fallback;
+        }
+
+        /// <summary>The particles of a DynamicBone / DynamicBone_Ver01 (m_ names) or DynamicBone_Ver02 (plain names).</summary>
+        private static List<object> Particles(object component, string listField, string prefix, bool hasInitScale, Func<Transform, string> name)
         {
             var particles = new List<object>();
-            if (d.m_Particles != null)
+            var list = Field(component, listField) as System.Collections.IEnumerable;
+            if (list == null)
             {
-                foreach (var p in d.m_Particles)
-                {
-                    particles.Add(Particle(p.m_Transform, p.m_ParentIndex, p.m_Damping, p.m_Elasticity, p.m_Stiffness, p.m_Inert, p.m_Radius, p.m_EndOffset,
-                        p.m_InitLocalPosition, p.m_InitLocalRotation, p.m_Transform != null ? p.m_Transform.localScale : Vector3.one, name));
-                }
+                return particles;
             }
+            foreach (var p in list)
+            {
+                var t = Field<Transform>(p, prefix + "Transform", null);
+                particles.Add(Particle(t, Field(p, prefix + "ParentIndex", -1),
+                    Field(p, prefix + "Damping", 0f), Field(p, prefix + "Elasticity", 0f), Field(p, prefix + "Stiffness", 0f),
+                    Field(p, prefix + "Inert", 0f), Field(p, prefix + "Radius", 0f), Field(p, prefix + "EndOffset", Vector3.zero),
+                    Field(p, prefix + "InitLocalPosition", Vector3.zero), Field(p, prefix + "InitLocalRotation", Quaternion.identity),
+                    hasInitScale ? Field(p, prefix + "InitLocalScale", Vector3.one) : (t != null ? t.localScale : Vector3.one), name));
+            }
+            return particles;
+        }
+
+        public static JsonObject DynamicBone(DynamicBone d, Func<Transform, string> name)
+        {
             return new JsonObject()
                 .Set("type", "DynamicBone")
                 .Set("component", name(d.transform))
                 .Set("root", d.m_Root != null ? name(d.m_Root) : null)
                 .Set("enabled", d.enabled && d.gameObject.activeInHierarchy)
-                .Set("weight", d.m_Weight)
+                .Set("weight", Field(d, "m_Weight", 1f))
                 .Set("gravity", V(d.m_Gravity))
                 .Set("force", V(d.m_Force))
                 .Set("end_length", d.m_EndLength)
                 .Set("end_offset", V(d.m_EndOffset))
                 .Set("freeze_axis", d.m_FreezeAxis.ToString().ToLowerInvariant())
                 .Set("colliders", Colliders(d.m_Colliders, name))
-                .Set("particles", particles);
+                .Set("particles", Particles(d, "m_Particles", "m_", false, name));
         }
 
         public static JsonObject DynamicBone(DynamicBone_Ver01 d, Func<Transform, string> name)
         {
-            var particles = new List<object>();
-            if (d.m_Particles != null)
-            {
-                foreach (var p in d.m_Particles)
-                {
-                    particles.Add(Particle(p.m_Transform, p.m_ParentIndex, p.m_Damping, p.m_Elasticity, p.m_Stiffness, p.m_Inert, p.m_Radius, p.m_EndOffset,
-                        p.m_InitLocalPosition, p.m_InitLocalRotation, p.m_Transform != null ? p.m_Transform.localScale : Vector3.one, name));
-                }
-            }
             return new JsonObject()
                 .Set("type", "DynamicBone_Ver01")
                 .Set("component", name(d.transform))
                 .Set("root", d.m_Root != null ? name(d.m_Root) : null)
                 .Set("enabled", d.enabled && d.gameObject.activeInHierarchy)
-                .Set("weight", d.m_Weight)
+                .Set("weight", Field(d, "m_Weight", 1f))
                 .Set("gravity", V(d.m_Gravity))
                 .Set("force", V(d.m_Force))
                 .Set("end_length", d.m_EndLength)
                 .Set("end_offset", V(d.m_EndOffset))
                 .Set("freeze_axis", "none")
                 .Set("colliders", Colliders(d.m_Colliders, name))
-                .Set("particles", particles);
+                .Set("particles", Particles(d, "m_Particles", "m_", false, name));
         }
 
         public static JsonObject DynamicBone(DynamicBone_Ver02 d, Func<Transform, string> name)
         {
-            var particles = new List<object>();
-            if (d.Particles != null)
-            {
-                foreach (var p in d.Particles)
-                {
-                    particles.Add(Particle(p.Transform, p.ParentIndex, p.Damping, p.Elasticity, p.Stiffness, p.Inert, p.Radius, p.EndOffset,
-                        p.InitLocalPosition, p.InitLocalRotation, p.InitLocalScale, name));
-                }
-            }
             return new JsonObject()
                 .Set("type", "DynamicBone_Ver02")
                 .Set("component", name(d.transform))
                 .Set("root", d.Root != null ? name(d.Root) : null)
                 .Set("enabled", d.enabled && d.gameObject.activeInHierarchy)
-                .Set("weight", d.Weight)
+                .Set("weight", Field(d, "Weight", 1f))
                 .Set("gravity", V(d.Gravity))
                 .Set("force", V(d.Force))
                 .Set("end_length", 0f)
@@ -225,7 +255,7 @@ namespace KK2Blender
                 .Set("freeze_axis", "none")
                 .Set("pattern", d.PtnNo)
                 .Set("colliders", Colliders(d.Colliders, name))
-                .Set("particles", particles);
+                .Set("particles", Particles(d, "Particles", "", true, name));
         }
 
         /// <summary>
@@ -248,7 +278,7 @@ namespace KK2Blender
                 string k = key(d.transform);
                 if (known == null || !known(k))
                 {
-                    into.Set(k, DynamicBone(d, name));
+                    Read(into, k, () => DynamicBone(d, name));
                 }
             }
             foreach (var d in root.GetComponentsInChildren<DynamicBone_Ver01>(true))
@@ -256,7 +286,7 @@ namespace KK2Blender
                 string k = key(d.transform);
                 if (known == null || !known(k))
                 {
-                    into.Set(k, DynamicBone(d, name));
+                    Read(into, k, () => DynamicBone(d, name));
                 }
             }
             foreach (var d in root.GetComponentsInChildren<DynamicBone_Ver02>(true))
@@ -264,8 +294,23 @@ namespace KK2Blender
                 string k = key(d.transform);
                 if (known == null || !known(k))
                 {
-                    into.Set(k, DynamicBone(d, name));
+                    Read(into, k, () => DynamicBone(d, name));
                 }
+            }
+        }
+
+        /// <summary>One component's settings; a component that can't be read is logged once and left out,
+        /// so the others are still exported.</summary>
+        private static void Read(JsonObject into, string key, Func<JsonObject> read)
+        {
+            try
+            {
+                into.Set(key, read());
+            }
+            catch (Exception e)
+            {
+                into.Set(key, null);
+                Plugin.Log.LogWarning("Dynamic bone settings of " + key + " couldn't be read: " + e.Message);
             }
         }
 
